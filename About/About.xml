@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>RimTalk: Swap &amp; Swipe</name>
+  <author>MoshB</author>
+  <packageId>moshb.rimtalk.swapswipe</packageId>
+  <supportedVersions>
+    <li>1.6</li>
+    <li>1.7</li>
+  </supportedVersions>
+  <modDependencies>
+    <li>
+      <packageId>brrainz.harmony</packageId>
+      <displayName>Harmony</displayName>
+      <steamWorkshopUrl>steam://url/CommunityFilePage/2009463077</steamWorkshopUrl>
+      <downloadUrl>https://github.com/pardeike/HarmonyRimWorld/releases/latest</downloadUrl>
+    </li>
+    <li>
+      <packageId>cj.rimtalk</packageId>
+      <displayName>RimTalk</displayName>
+      <steamWorkshopUrl>steam://url/CommunityFilePage/3551203752</steamWorkshopUrl>
+    </li>
+    <li>
+      <packageId>sanguo.rimtalk.expandactions</packageId>
+      <displayName>RimTalk - Expand Actions (English)</displayName>
+      <steamWorkshopUrl>https://steamcommunity.com/sharedfiles/filedetails/?id=3628755033</steamWorkshopUrl>
+    </li>
+  </modDependencies>
+  <loadAfter>
+    <li>Ludeon.RimWorld</li>
+    <li>brrainz.harmony</li>
+    <li>cj.rimtalk</li>
+    <li>cj.rimtalk.expandmemory</li>
+    <li>sanguo.rimtalk.expandactions</li>
+    <li>ceteam.combatextended</li>
+  </loadAfter>
+  <description>A give, take, trade, and swipe extension for RimTalk and RimTalk-ExpandActions—covering autonomous weapon loadouts, squad reorganization, and flexible item logistics.
+
+Requires Harmony, RimTalk, and RimTalk - Expand Actions (English).
+
+Features:
+• equip_weapon &amp; reorganize_weapons Protocol: Injects weapon and group-logistics rules into SmartPreInjector so colonists can arm themselves or run a full squad gear check.
+• Skill-Aware Loadout Picks: Evaluates Shooting, Melee, Brawler traits, and weapon value—with anti-downgrade protection and WoodLog exclusions.
+• Group Reorganization Flow: Gathers colonists in an open circle with forced posture waits, drops current primaries without red-X clutter, runs loadout callouts, and delivers single-shot overhead agreement motes.
+• Swap Guardrails &amp; Cooldowns: Prevents stray one-on-one swaps and duplicate triggers from hijacking an active reorganization or cooldown window.
+• Flexible Give, Take &amp; Trade (Expansion): Built to share one unified pipeline for passing rations, trading items between colonists, and future swipe/stealing actions.
+• Settings Integration: Adds an "Allow equipping / switching items" toggle right above weapon-drop controls, persisted via Scribe.</description>
+</ModMetaData>
