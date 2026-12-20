@@ -23,10 +23,57 @@ namespace RimTalkSwapSwipe
             return AccessTools.Method("RimTalkExpandActions.Memory.AI.ActionExecutor:Execute");
         }
 
+        // Pawns whose swap directives must be cleaned because a swap was refused before it could queue.
+        // A refused swap never reaches ClearActivePlayerOrders, so the order would otherwise stay in memory.
+        internal static readonly List<(Pawn pawn, int untilTick)> DirectiveCleanupQueue = new List<(Pawn, int)>();
+
+        internal static void QueueDirectiveCleanup(Pawn pawn)
+        {
+            if (pawn == null) return;
+            DirectiveCleanupQueue.Add((pawn, Find.TickManager.TicksGame + 180));
+        }
+
+        // Called from the tick watcher. Keeps removing swap directives for queued pawns until their window ends.
+        internal static void RunDirectiveCleanupQueue(int now)
+        {
+            for (int i = DirectiveCleanupQueue.Count - 1; i >= 0; i--)
+            {
+                var (pawn, untilTick) = DirectiveCleanupQueue[i];
+                RemoveSwapDirectives(pawn);
+                if (now >= untilTick) DirectiveCleanupQueue.RemoveAt(i);
+            }
+        }
+
+        // Item transfers from RimTalk Expand Actions. They bypass our swap branches, so they need the same guards.
+        static bool IsItemTransferIntent(string intent) =>
+            string.Equals(intent, "give_item", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(intent, "gift_item", StringComparison.OrdinalIgnoreCase);
+
         static bool Prefix(string intentName, Pawn speaker, Pawn listener)
         {
             bool anyReorgActive = WeaponHelper.CurrentReorgPhase != WeaponHelper.ReorgPhase.None
                 || ApparelSwapHelper.CurrentApparelReorgPhase != ApparelSwapHelper.ApparelReorgPhase.None;
+
+            // Gifts and item transfers must follow the same rules as swaps
+            if (IsItemTransferIntent(intentName) && speaker != null)
+            {
+                if (!CanPawnSwapNow(speaker, out string giverReason))
+                {
+                    Messages.Message(giverReason + ".", speaker, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
+                // No nearest-colonist fallback for gifts either
+                if (listener == null)
+                {
+                    Messages.Message($"{speaker.LabelShort} has no named partner for this transfer.", speaker, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
+                if (!CanPawnSwapNow(listener, out string receiverReason))
+                {
+                    Messages.Message(receiverReason + ".", listener, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
+            }
 
             if (string.Equals(intentName, "reorganize_weapons", StringComparison.OrdinalIgnoreCase) && speaker?.Map != null)
             {
@@ -73,11 +120,24 @@ namespace RimTalkSwapSwipe
                 LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
                 // Only a pawn the player actually named counts. Never fall back to the nearest colonist.
                 Pawn target = listener ?? GetRecentNamedTarget(speaker);
+                if (!CanPawnSwapNow(speaker, out string speakerReason))
+                {
+                    Messages.Message(speakerReason + ".", speaker, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
                 if (target == null)
                 {
                     Messages.Message($"{speaker.LabelShort} has no named partner for this swap.", speaker, MessageTypeDefOf.RejectInput, false);
                     return false;
                 }
+                if (!CanPawnSwapNow(target, out string partnerReason))
+                {
+                    Messages.Message(partnerReason + ".", target, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
+                if (CanTriggerPairSwap(speaker, target) && WeaponHelper.SwapWeapons(speaker, target))
+                    MarkPairTriggered(speaker, target);
+                return false;
             }
 
             if (string.Equals(intentName, "equip_weapon", StringComparison.OrdinalIgnoreCase) && speaker != null)
@@ -98,10 +158,22 @@ namespace RimTalkSwapSwipe
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
                 LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
-                Pawn target = listener ?? GetRecentNamedTarget(speaker) ?? speaker.Map?.mapPawns.FreeColonistsSpawned
-                    .Where(p => p != speaker && !p.Dead && !p.Downed)
-                    .OrderBy(p => p.Position.DistanceTo(speaker.Position))
-                    .FirstOrDefault();
+                Pawn target = listener ?? GetRecentNamedTarget(speaker);
+				if (target == null)
+				{
+					Messages.Message($"{speaker.LabelShort} has no named partner for this swap.", speaker, MessageTypeDefOf.RejectInput, false);
+					return false;
+				}
+                if (!CanPawnSwapNow(speaker, out string speakerReason))
+                {
+                    Messages.Message(speakerReason + ".", speaker, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
+                if (!CanPawnSwapNow(target, out string partnerReason))
+                {
+                    Messages.Message(partnerReason + ".", target, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
                 if (target != null && CanTriggerPairSwap(speaker, target) && ItemSwapHelper.RequestSwapItems(speaker, target)) MarkPairTriggered(speaker, target);
 				return false;
             }
@@ -110,10 +182,22 @@ namespace RimTalkSwapSwipe
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
                 LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
-                Pawn target = listener ?? speaker.Map?.mapPawns.FreeColonistsSpawned
-                    .Where(p => p != speaker && !p.Dead && !p.Downed)
-                    .OrderBy(p => p.Position.DistanceTo(speaker.Position))
-                    .FirstOrDefault();
+				Pawn target = listener ?? GetRecentNamedTarget(speaker);
+				if (target == null)
+				{
+					Messages.Message($"{speaker.LabelShort} has no named partner for this swap.", speaker, MessageTypeDefOf.RejectInput, false);
+					return false;
+				}
+                if (!CanPawnSwapNow(speaker, out string speakerReason))
+                {
+                    Messages.Message(speakerReason + ".", speaker, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
+                if (!CanPawnSwapNow(target, out string partnerReason))
+                {
+                    Messages.Message(partnerReason + ".", target, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
                 if (target != null && CanTriggerPairSwap(speaker, target) && ApparelSwapHelper.RequestSwapApparel(speaker, target, force: true)) MarkPairTriggered(speaker, target);
 				return false;
             }
@@ -136,16 +220,67 @@ namespace RimTalkSwapSwipe
             RecentNamedTick = Find.TickManager.TicksGame;
         }
 
-        // Returns the named target if it was set within the last 20 seconds and is a valid partner for this speaker
+        // Returns the named target once, and only within 10 seconds of the command that named it.
+        // The name is consumed on use, so a later AI line cannot reuse an old partner.
         internal static Pawn GetRecentNamedTarget(Pawn speaker)
         {
-            if (RecentNamedTarget == null || speaker == null || RecentNamedTarget == speaker) return null;
-            if (Find.TickManager.TicksGame - RecentNamedTick > 1200) return null;
-            if (RecentNamedTarget.Dead || RecentNamedTarget.Downed || !RecentNamedTarget.Spawned) return null;
-            return RecentNamedTarget;
+            Pawn named = RecentNamedTarget;
+            if (named == null || speaker == null || named == speaker) return null;
+
+            if (Find.TickManager.TicksGame - RecentNamedTick > 600)
+            {
+                ClearNamedTarget();
+                return null;
+            }
+
+            RecentNamedTarget = null; // consume
+            if (named.Dead || named.Downed || !named.Spawned) return null;
+            return named;
+        }
+
+        // Forget any remembered partner. Called when a new command names nobody.
+        internal static void ClearNamedTarget()
+        {
+            RecentNamedTarget = null;
+            RecentNamedTick = -1;
         }
 		
-		        // True only when a player swap command was issued recently AND the AI reply is a plain
+        // Shared check for any swap: a sleeping, downed, dead, or off-map pawn cannot trade.
+        // Wrapper: any refusal also queues directive cleanup for that pawn
+        internal static bool CanPawnSwapNow(Pawn pawn, out string reason)
+        {
+            bool ok = CanPawnSwapNowCore(pawn, out reason);
+            if (!ok && pawn != null) QueueDirectiveCleanup(pawn);
+            return ok;
+        }
+
+        internal static bool CanPawnSwapNowCore(Pawn pawn, out string reason)
+        {
+            reason = null;
+            if (pawn == null)
+            {
+                reason = "No colonist to swap with";
+                return false;
+            }
+            if (pawn.Dead || !pawn.Spawned)
+            {
+                reason = $"{pawn.LabelShort} is not on the map";
+                return false;
+            }
+            if (pawn.Downed)
+            {
+                reason = $"{pawn.LabelShort} is downed and can't swap right now";
+                return false;
+            }
+			if (pawn.InBed() || pawn.CurJobDef == JobDefOf.LayDown || !pawn.Awake())
+			{
+				reason = $"{pawn.LabelShort} is asleep and can't swap right now";
+				return false;
+			}
+            return true;
+        }
+		
+		// True only when a player swap command was issued recently AND the AI reply is a plain
         // commitment (not a question, not a refusal). Stops FallbackReplyPatch from swapping on chatter.
         internal static bool IsFallbackSwapAllowed(string replyLower)
         {
@@ -204,10 +339,21 @@ namespace RimTalkSwapSwipe
             try
             {
                 var pendingType = AccessTools.TypeByName("RimTalkOrders.Pending");
-                if (pendingType != null)
+                if (pendingType == null)
                 {
-                    AccessTools.Method(pendingType, "ClearFor", new[] { typeof(Pawn) })?.Invoke(null, new object[] { pawn });
+                    Log.Warning("[RimTalk Swap & Swipe] RimTalkOrders.Pending type not found; orders cannot be cleared");
                 }
+                else
+                {
+                    var clearMethod = AccessTools.Method(pendingType, "ClearFor", new[] { typeof(Pawn) });
+                    if (clearMethod == null)
+                        Log.Warning("[RimTalk Swap & Swipe] RimTalkOrders.Pending.ClearFor(Pawn) not found");
+                    else
+                        clearMethod.Invoke(null, new object[] { pawn });
+                }
+				
+                // Directives are the real player orders in this RimTalk build
+                RemoveSwapDirectives(pawn);
 
                 if (pawn.AllComps == null || keywords == null || keywords.Length == 0) return;
                 foreach (var comp in pawn.AllComps)
@@ -215,13 +361,15 @@ namespace RimTalkSwapSwipe
                     if (comp == null) continue;
                     string typeName = comp.GetType().FullName ?? "";
                     if (typeName.IndexOf("Memory", StringComparison.OrdinalIgnoreCase) < 0
-                        && typeName.IndexOf("Order", StringComparison.OrdinalIgnoreCase) < 0)
+                        && typeName.IndexOf("Order", StringComparison.OrdinalIgnoreCase) < 0
+                        && typeName.IndexOf("Directive", StringComparison.OrdinalIgnoreCase) < 0)
                         continue;
 
                     var fields = comp.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                     foreach (var f in fields)
                     {
-                        if (f.Name.IndexOf("Order", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (f.Name.IndexOf("Order", StringComparison.OrdinalIgnoreCase) < 0
+                            && f.Name.IndexOf("Directive", StringComparison.OrdinalIgnoreCase) < 0) continue;
                         if (f.GetValue(comp) is System.Collections.IList list)
                         {
                             for (int i = list.Count - 1; i >= 0; i--)
@@ -242,6 +390,85 @@ namespace RimTalkSwapSwipe
                 Log.Warning($"[RimTalk Swap & Swipe] ClearActivePlayerOrders failed for {pawn.LabelShort}: {ex.GetType().Name}: {ex.Message}");
             }
         }
+		
+        // Reads a bool property or field by name, from either a property or a field
+        static bool ReadBool(object obj, string name)
+        {
+            var prop = obj.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (prop != null && prop.PropertyType == typeof(bool)) return (bool)prop.GetValue(obj);
+
+            var field = obj.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null && field.FieldType == typeof(bool)) return (bool)field.GetValue(obj);
+
+            return false;
+        }
+
+        // Collects every string property and field of an object into one lowercase text,
+        // so we can read a directive's content without knowing its field name
+        static string ReadAllText(object obj)
+        {
+            var parts = new List<string>();
+            foreach (var p in obj.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (p.PropertyType == typeof(string) && p.GetIndexParameters().Length == 0)
+                    parts.Add(p.GetValue(obj) as string);
+            }
+            foreach (var f in obj.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (f.FieldType == typeof(string))
+                    parts.Add(f.GetValue(obj) as string);
+            }
+            return string.Join(" ", parts.Where(s => !string.IsNullOrEmpty(s))).ToLowerInvariant();
+        }
+
+        // Removes directive entries (player orders) whose text is a swap or reorg command.
+        // Returns how many were removed, so the count can be logged.
+        internal static int RemoveSwapDirectives(Pawn pawn)
+        {
+            int removed = 0;
+            if (pawn?.AllComps == null) return 0;
+
+            foreach (var comp in pawn.AllComps)
+            {
+                if (comp == null) continue;
+                if (comp.GetType().FullName?.IndexOf("Memory", StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                foreach (var f in comp.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (!(f.GetValue(comp) is System.Collections.IList list)) continue;
+                    // Temporary diagnostic: shows every list we scan on memory components
+                    Log.Message($"[RimTalk Swap & Swipe] scan {comp.GetType().Name}.{f.Name} count={list.Count}");
+
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        object entry = list[i];
+                        if (entry == null) continue;
+
+                        try
+                        {
+                            if (!ReadBool(entry, "IsDirective")) continue;
+
+                            string text = ReadAllText(entry);
+                            bool isSwapOrReorg = SwapIntent.ClassifyCommand(text) != SwapIntent.Kind.None
+                                || text.Contains("reorg");
+                            if (!isSwapOrReorg) continue;
+
+                            list.RemoveAt(i);
+                            removed++;
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warning($"[RimTalk Swap & Swipe] RemoveSwapDirectives skipped an entry: {ex.GetType().Name}: {ex.Message}");
+                        }
+                    }
+                }
+            }
+
+            if (removed > 0)
+                Log.Message($"[RimTalk Swap & Swipe] Removed {removed} swap/reorg directive(s) for {pawn.LabelShort}");
+            return removed;
+        }
+		
     }
 
     // Fallback keyword watcher in case the AI roleplays an action without emitting an <action> tag
@@ -254,11 +481,38 @@ namespace RimTalkSwapSwipe
                 ?? AccessTools.Method("RimTalk.Service.TalkService:GetTalk");
         }
 
-        static void Postfix(Pawn pawn, string __result)
+        // True when the reply commits to a swap but the speaker, or a colonist the reply names, cannot trade right now
+        static bool ShouldSuppressSwapPromise(Pawn speaker, string reply)
+        {
+            string lower = reply.ToLowerInvariant();
+            if (SwapIntent.ClassifyCommand(lower) == SwapIntent.Kind.None) return false;
+
+            if (!ExecutePatch.CanPawnSwapNow(speaker, out _)) return true;
+
+            return speaker.Map != null && speaker.Map.mapPawns.FreeColonistsSpawned.Any(p =>
+                p != speaker && lower.Contains(p.LabelShort.ToLowerInvariant()) && !ExecutePatch.CanPawnSwapNow(p, out _));
+        }
+		
+        // Removes negated or alternative targets such as "NOT swap_item" or "or reorganize_apparel",
+        // so a sentence that says what NOT to do cannot trigger that action.
+        internal static string StripNegations(string text) =>
+            Regex.Replace(text, @"\b(not|or|never|don't|do not)\s+(swap_\w+|reorganize_\w+|reorg\s+\w+)", " ", RegexOptions.IgnoreCase);
+
+        static void Postfix(Pawn pawn, ref string __result)
         {
             if (!EquipWeaponSettings.enableEquipWeapon) return;
             if (pawn == null || string.IsNullOrEmpty(__result)) return;
 
+            // Stop the AI from promising a swap that cannot happen right now
+            if (ShouldSuppressSwapPromise(pawn, __result))
+            {
+                string refusal = ExecutePatch.CanPawnSwapNow(pawn, out _)
+                    ? "Not right now, they can't swap."
+                    : "(groggily) Not right now, I can't do that.";
+                __result = refusal;
+                return;
+            }
+			
             // Avoid double-triggering right after ExecutePatch handled an <action> for this pawn
             if (ExecutePatch.LastSpeaker == pawn && Find.TickManager.TicksGame - ExecutePatch.LastTick <= 5)
                 return;
@@ -276,7 +530,8 @@ namespace RimTalkSwapSwipe
                 return;
             }
 
-            if (Find.TickManager.TicksGame < WeaponHelper.ReorgCooldownUntilTick 
+            if ((Find.TickManager.TicksGame < WeaponHelper.ReorgCooldownUntilTick
+                    || Find.TickManager.TicksGame < ApparelSwapHelper.ApparelReorgCooldownUntilTick)
                 && WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.None
                 && ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.None)
                 return;
@@ -334,7 +589,10 @@ namespace RimTalkSwapSwipe
                 return;
 
             bool hasOtherAction = __result.IndexOf("<action>", StringComparison.OrdinalIgnoreCase) >= 0
-                && __result.IndexOf("equip_weapon", StringComparison.OrdinalIgnoreCase) < 0;
+                && __result.IndexOf("equip_weapon", StringComparison.OrdinalIgnoreCase) < 0
+                && __result.IndexOf("swap_item", StringComparison.OrdinalIgnoreCase) < 0;
+            // Always strip raw <action>...</action> tags from the displayed reply
+            __result = Regex.Replace(__result, @"<action>.*?</action>", "", RegexOptions.IgnoreCase).Trim();
             if (hasOtherAction) return;
 
             // 1d. 1v1 Apparel Swap (only filter to a single slot if explicitly requested)
@@ -410,9 +668,9 @@ namespace RimTalkSwapSwipe
             if (!EquipWeaponSettings.enableEquipWeapon || string.IsNullOrEmpty(message)) return;
             Map map = initiator?.Map ?? Find.CurrentMap;
             if (map == null) return;
-
-            string text = message.ToLowerInvariant();
-
+			
+            string text = FallbackReplyPatch.StripNegations(message.ToLowerInvariant());
+			
             // Questions are not commands, unless they contain an explicit action token like reorganize_apparel
             if (text.Contains("?") && !text.Contains("_")) return;
 
@@ -445,32 +703,74 @@ namespace RimTalkSwapSwipe
             // The actor is the colonist the player is talking to. Initiator is the player's own avatar, so it is only a fallback.
             Pawn actor = (recipient != null && recipient != initiator && recipient.IsColonist) ? recipient : initiator;
             if (actor == null) return;
+			
+            // Naming the actor themself is a different mistake from naming nobody
+            if (actor.LabelShort != null && text.Contains(actor.LabelShort.ToLowerInvariant()))
+            {
+                // Only a self-reference if no other colonist is named in the same message
+                bool namesOther = map.mapPawns.FreeColonistsSpawned.Any(
+                    p => p != actor && text.Contains(p.LabelShort.ToLowerInvariant()));
+                if (!namesOther)
+                {
+                    ExecutePatch.ClearNamedTarget();
+                    Messages.Message($"{actor.LabelShort} can't swap with themselves. Name another colonist.", actor, MessageTypeDefOf.RejectInput, false);
+                    return;
+                }
+            }
 
-            // The partner must be named in the message. Never fall back to the nearest colonist.
+            // A named colonist always wins. A vague request ("nearby person", "closest colonist")
+            // means whoever is closest to the actor. Nothing is guessed when neither applies.
+            bool vague = SwapIntent.IsVagueTargetRequest(text);
             Pawn named = map.mapPawns.AllPawnsSpawned
                 .FirstOrDefault(p => p != actor && p.RaceProps.Humanlike && !p.Dead
-                    && text.Contains(p.LabelShort.ToLowerInvariant()));
-
+                    && text.Contains(p.LabelShort.ToLowerInvariant()))
+                ?? (vague
+                    ? map.mapPawns.FreeColonistsSpawned
+                        .Where(p => p != actor && !p.Dead && !p.Downed)
+                        .OrderBy(p => p.Position.DistanceTo(actor.Position))
+                        .FirstOrDefault()
+                    : null);
+					
             if (named == null)
             {
+                // Drop any partner remembered from an earlier command
+                ExecutePatch.ClearNamedTarget();
                 Messages.Message("There's no colonist with that name.", MessageTypeDefOf.RejectInput, false);
                 return;
             }
-
+			
+            if (vague)
+            {
+                Messages.Message($"Closest colonist to {actor.LabelShort}: {named.LabelShort}.", actor, MessageTypeDefOf.NeutralEvent, false);
+            }
+			
             if (!named.IsColonist)
             {
                 // Non-colonist humans: future stealing mechanic will hook in here
                 Messages.Message($"{named.LabelShort} is not a colonist, so they can't swap with you.", named, MessageTypeDefOf.RejectInput, false);
                 return;
             }
-
+			
             if (named.Downed)
             {
+                ExecutePatch.ClearNamedTarget();
                 Messages.Message($"{named.LabelShort} is downed and can't swap right now.", named, MessageTypeDefOf.RejectInput, false);
                 return;
             }
 
             Pawn target = named;
+            // Both the actor and the partner must be able to trade right now
+            if (!ExecutePatch.CanPawnSwapNow(actor, out string actorReason))
+            {
+                Messages.Message(actorReason + ".", actor, MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+            if (!ExecutePatch.CanPawnSwapNow(target, out string targetReason))
+            {
+                Messages.Message(targetReason + ".", target, MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+
             ExecutePatch.RecordNamedTarget(target, text);
 
             switch (kind)
@@ -510,8 +810,9 @@ namespace RimTalkSwapSwipe
             if (__result.Contains("swap_apparel")) return;
 
             string anchor = "drop_weapon = drops the weapon they are holding;";
-            string injection = "swap_item = ONLY for inventory items; swap_apparel = swaps worn clothes/armor directly without undressing; reorganize_apparel = telling EVERYONE to gather and compare outfits; swap_weapon = swaps held weapons directly between two colonists; equip_weapon = picks up best reachable weapon; reorganize_weapons = telling EVERYONE to gather and drop weapons for redistribution (NEVER use drop_weapon for reorganize_weapons or swap_weapon); " + anchor;
+            string injection = "swap_item = ONLY for inventory items; swap_apparel = swaps worn clothes/armor directly without undressing; reorganize_apparel = telling EVERYONE to gather and compare outfits; swap_weapon = swaps held weapons directly between two colonists; equip_weapon = picks up best reachable weapon; reorganize_weapons = telling EVERYONE to gather and drop weapons for redistribution (NEVER use drop_weapon for reorganize_weapons or swap_weapon); RULE: If you or the target colonist are asleep, in bed, or downed, DO NOT promise or emit any swap action tag—politely refuse in character instead; " + anchor;
             __result += " " + injection;
+
         }
     }
 
@@ -522,6 +823,9 @@ namespace RimTalkSwapSwipe
         {
             int now = Find.TickManager.TicksGame;
             if (now % 30 != 0) return;
+
+            // Remove refused-swap directives that RimTalk may have just added
+            ExecutePatch.RunDirectiveCleanupQueue(now);
 
             // --- Apparel Reorg ---
             if (ApparelSwapHelper.PendingApparelReorgMap != null)
@@ -544,7 +848,7 @@ namespace RimTalkSwapSwipe
                         }
                         if (p.CurJobDef != JobDefOf.Goto)
                         {
-                            p.rotationTracker.FaceCell(ApparelSwapHelper.ApparelGatherSpot);
+                            FaceSpot(p, ApparelSwapHelper.ApparelGatherSpot);
                         }
                     }
                 }
@@ -604,7 +908,7 @@ namespace RimTalkSwapSwipe
                 {
                     if (p.Position.DistanceTo(WeaponHelper.ReorgGatherSpot) < 3.2f)
                     {
-                        p.rotationTracker.FaceCell(WeaponHelper.ReorgGatherSpot);
+                        FaceSpot(p, WeaponHelper.ReorgGatherSpot);
                         if (p.CurJobDef != JobDefOf.Wait_MaintainPosture && p.CurJobDef != JobDefOf.Goto)
                         {
                             Job waitJob = JobMaker.MakeJob(JobDefOf.Wait_MaintainPosture);
@@ -785,8 +1089,9 @@ namespace RimTalkSwapSwipe
             for (int i = ItemSwapHelper.PendingItemSwaps.Count - 1; i >= 0; i--)
             {
                 var swap = ItemSwapHelper.PendingItemSwaps[i];
-                if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
-                {
+                if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick
+                    || !ExecutePatch.CanPawnSwapNow(swap.A, out _) || !ExecutePatch.CanPawnSwapNow(swap.B, out _))
+				{
                     // Tell the player the swap was dropped, instead of failing silently
                     Messages.Message("An item swap was cancelled because it could not be completed.", MessageTypeDefOf.RejectInput, false);
                     // Release player orders for both pawns, even though the swap never completed
@@ -798,6 +1103,7 @@ namespace RimTalkSwapSwipe
 
                 if (!swap.HasStartedMoving)
                 {
+                    if (now < swap.StartMoveTick) continue;
                     swap.HasStartedMoving = true;
                     Job gotoJob = JobMaker.MakeJob(JobDefOf.Goto, swap.B);
                     gotoJob.locomotionUrgency = LocomotionUrgency.Jog;
@@ -862,6 +1168,13 @@ namespace RimTalkSwapSwipe
             a.rotationTracker.FaceTarget(b);
             b.rotationTracker.FaceTarget(a);
         }
+		
+        private static void FaceSpot(Pawn p, IntVec3 spot)
+        {
+            if (p?.rotationTracker == null || !spot.IsValid) return;
+            p.rotationTracker.FaceCell(spot);
+        }
+
     }
 
     [HarmonyPatch(typeof(JobDriver), nameof(JobDriver.GetReport))]

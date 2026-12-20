@@ -21,6 +21,7 @@ namespace RimTalkSwapSwipe
             public int DiscussUntilTick = -1;
             public int DiscussStep;
             public int ExpireTick;
+            public int StartMoveTick;
             public bool HasStartedMoving;
         }
 
@@ -63,6 +64,7 @@ namespace RimTalkSwapSwipe
                     B = b,
                     ItemKeywordA = keywordA,
                     ItemKeywordB = keywordB,
+                    StartMoveTick = now + 90,
                     ExpireTick = now + SwapTimeoutTicks,
                     HasStartedMoving = false
                 });

@@ -125,9 +125,47 @@ namespace RimTalkSwapSwipe
             return sameLayer && sameGroup;
         }
 
-        public static bool RequestSwapApparel(Pawn a, Pawn b, bool force = false, string keyword = null)
+        private static bool MatchesSlot(Apparel apparel, string slotKeyword)
+        {
+            if (apparel?.def?.apparel == null || string.IsNullOrEmpty(slotKeyword))
+                return false;
+
+            string kw = slotKeyword.Trim();
+            if (apparel.LabelShort.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (apparel.def.label != null && apparel.def.label.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+
+            if (apparel.def.apparel.bodyPartGroups != null)
+            {
+                foreach (var bpg in apparel.def.apparel.bodyPartGroups)
+                {
+                    if (bpg?.defName != null && bpg.defName.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                    if (bpg?.label != null && bpg.label.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+            }
+
+            if (apparel.def.apparel.layers != null)
+            {
+                foreach (var layer in apparel.def.apparel.layers)
+                {
+                    if (layer?.defName != null && layer.defName.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                    if (layer?.label != null && layer.label.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool RequestSwapApparel(Pawn a, Pawn b, bool force = false, string keyword = null, string slotKeyword = null)
         {
             if (a == null || b == null || a == b || a.apparel == null || b.apparel == null)
+                return false;
+            if (!ExecutePatch.CanPawnSwapNow(a, out _) || !ExecutePatch.CanPawnSwapNow(b, out _))
                 return false;
 
             var listA = new List<Apparel>();
@@ -135,7 +173,7 @@ namespace RimTalkSwapSwipe
 
             if (force)
             {
-                // Swap all matching unlocked apparel (or only those matching keyword if specified)
+                // Swap all matching unlocked apparel (or only those matching keyword / slotKeyword if specified)
                 var usedB = new HashSet<Apparel>();
                 foreach (Apparel wa in a.apparel.WornApparel)
                 {
@@ -143,6 +181,8 @@ namespace RimTalkSwapSwipe
                     if (!string.IsNullOrEmpty(keyword)
                         && wa.LabelShort.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0
                         && (wa.def?.label == null || wa.def.label.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0))
+                        continue;
+                    if (!string.IsNullOrEmpty(slotKeyword) && !MatchesSlot(wa, slotKeyword))
                         continue;
 
                     Apparel wb = b.apparel.WornApparel.FirstOrDefault(w =>
@@ -161,7 +201,7 @@ namespace RimTalkSwapSwipe
                     }
                 }
 
-                if (string.IsNullOrEmpty(keyword))
+                if (string.IsNullOrEmpty(keyword) && string.IsNullOrEmpty(slotKeyword))
                 {
                     foreach (Apparel wb in b.apparel.WornApparel)
                     {
@@ -210,7 +250,7 @@ namespace RimTalkSwapSwipe
         }
 
         // Direct wear swap for one or more paired apparel items without dropping or undressing
-        public static void CompleteApparelSwap(Pawn a, Pawn b, List<Apparel> listA, List<Apparel> listB)
+		public static void CompleteApparelSwap(Pawn a, Pawn b, List<Apparel> listA, List<Apparel> listB)
         {
             if (a?.apparel == null || b?.apparel == null || listA == null || listB == null)
                 return;

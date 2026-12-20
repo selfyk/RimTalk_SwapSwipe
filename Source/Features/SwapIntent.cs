@@ -32,7 +32,18 @@ namespace RimTalkSwapSwipe
         };
 
         // Verbs that turn a message into a request to swap
-        public static readonly string[] SwapVerbs = { "swap", "swapping", "trade", "exchange", "switch", "tukar", "bertukar" };
+        public static readonly string[] SwapVerbs = { "swap", "swaps", "swapping", "trade", "trades", "exchange", "switch", "tukar", "bertukar" };
+		
+        // Phrases that ask for "whoever is close" instead of a named colonist. Never acceptable as a partner.
+        public static readonly string[] VagueTargetWords =
+        {
+            "nearby", "nearest", "closest", "near", "someone", "somebody", "anyone", "anybody",
+            "person", "people", "colonist", "colonists", "guy", "girl", "one", "neighbor", "neighbour"
+        };
+
+        // True when a message asks to swap with an unnamed partner
+        public static bool IsVagueTargetRequest(string textLower) =>
+            ContainsWord(textLower, SwapVerbs) && ContainsWord(textLower, VagueTargetWords);
 
         // Whole-word match, so "hat" does not match "that"
         public static bool ContainsWord(string text, IEnumerable<string> words) =>

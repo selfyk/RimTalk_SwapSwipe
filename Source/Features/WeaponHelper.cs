@@ -290,14 +290,24 @@ namespace RimTalkSwapSwipe
                 PendingDecisions.Add(new ReorgDecision { Pawn = p, Weapon = pick });
             }
         }
-
+		
         public static void CompleteReorganize(Map map)
         {
             foreach (var d in PendingDecisions)
             {
-                if (d.Pawn != null && d.Weapon != null && !d.Weapon.Destroyed && d.Weapon.Spawned)
+                if (d.Pawn == null || d.Pawn.Dead || d.Pawn.Downed || !d.Pawn.Spawned)
+                    continue;
+                if (d.Weapon == null || d.Weapon.Destroyed || !d.Weapon.Spawned)
+                    continue;
+
+                if (d.Weapon.IsForbidden(d.Pawn))
+                    d.Weapon.SetForbidden(false, false);
+
+                if (d.Pawn.CanReserveAndReach(d.Weapon, PathEndMode.OnCell, Danger.Deadly))
                 {
+                    d.Pawn.jobs.StopAll();
                     Job job = JobMaker.MakeJob(JobDefOf.Equip, d.Weapon);
+                    job.playerForced = true;
                     d.Pawn.jobs.TryTakeOrderedJob(job, JobTag.Misc, false);
                 }
             }

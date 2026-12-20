@@ -13,6 +13,7 @@ namespace RimTalkSwapSwipe
         {
             var harmony = new Harmony("moshb.rimtalk.swapswipe");
             harmony.PatchAll();
+			Patches.DialogueCleanPatch.Apply(harmony);
             Log.Message("[RimTalk Swap & Swipe] Patch active!");
         }
     }
