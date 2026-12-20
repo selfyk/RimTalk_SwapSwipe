@@ -391,7 +391,7 @@ namespace RimTalkSwapSwipe
                         && !target.WorkTagIsDisabled(WorkTags.Violent)
                         && ExecutePatch.CanTriggerPairSwap(initiator, target))
                     {
-                        if (ApparelSwapHelper.RequestSwapApparel(initiator, target, force: true)) ExecutePatch.MarkPairTriggered(initiator, target);
+                        if (WeaponHelper.SwapWeapons(initiator, target)) ExecutePatch.MarkPairTriggered(initiator, target);
                     }
                 }
             }
@@ -613,6 +613,7 @@ namespace RimTalkSwapSwipe
             for (int i = WeaponHelper.PendingSwaps.Count - 1; i >= 0; i--)
             {
                 var swap = WeaponHelper.PendingSwaps[i];
+                if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
                 {
                     // Release player orders for both pawns, even though the swap never completed
                     ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_weapon", "swap weapon");
@@ -620,7 +621,7 @@ namespace RimTalkSwapSwipe
                     WeaponHelper.PendingSwaps.RemoveAt(i);
                     continue;
                 }
-
+				
                 if (!swap.HasStartedMoving)
                 {
                     if (now < swap.StartMoveTick) continue;
@@ -650,7 +651,6 @@ namespace RimTalkSwapSwipe
             {
                 var swap = ApparelSwapHelper.PendingApparelSwaps[i];
                 if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
-                {
                 {
                     // Release player orders for both pawns, even though the swap never completed
                     ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_apparel", "swap apparel", "swap clothes", "swap outfit");
@@ -689,6 +689,7 @@ namespace RimTalkSwapSwipe
                 var swap = ItemSwapHelper.PendingItemSwaps[i];
                 if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
                 {
+                    // Release player orders for both pawns, even though the swap never completed
                     // Release player orders for both pawns, even though the swap never completed
                     ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_item", "swap item", "give item");
                     ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_item", "swap item", "give item");
