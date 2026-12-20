@@ -125,10 +125,10 @@ namespace RimTalkSwapSwipe
             return sameLayer && sameGroup;
         }
 
-        public static void RequestSwapApparel(Pawn a, Pawn b, bool force = false, string keyword = null)
+        public static bool RequestSwapApparel(Pawn a, Pawn b, bool force = false, string keyword = null)
         {
             if (a == null || b == null || a == b || a.apparel == null || b.apparel == null)
-                return;
+                return false;
 
             var listA = new List<Apparel>();
             var listB = new List<Apparel>();
@@ -183,7 +183,7 @@ namespace RimTalkSwapSwipe
             }
 
             if (listA.Count == 0 || listB.Count == 0)
-                return;
+                return false;
 
             int now = Find.TickManager.TicksGame;
             PendingApparelSwaps.RemoveAll(s => s.A == a && s.B == b);
@@ -206,6 +206,7 @@ namespace RimTalkSwapSwipe
             string msg = $"{a.LabelShort} wants to swap {summary}.";
             Messages.Message(msg, a, MessageTypeDefOf.NeutralEvent, false);
             Log.Message($"[RimTalk Swap & Swipe] {msg}");
+            return true;
         }
 
         // Direct wear swap for one or more paired apparel items without dropping or undressing

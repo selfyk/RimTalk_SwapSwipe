@@ -107,17 +107,17 @@ namespace RimTalkSwapSwipe
 
         public static readonly List<PendingSwap> PendingSwaps = new List<PendingSwap>();
 
-        public static void SwapWeapons(Pawn a, Pawn b)
+        public static bool SwapWeapons(Pawn a, Pawn b)
         {
-            if (CurrentReorgPhase != ReorgPhase.None || Find.TickManager.TicksGame < ReorgCooldownUntilTick) return;
-            if (a == null || b == null || a.Dead || b.Dead || a.Downed || b.Downed || !a.Spawned || !b.Spawned)
-                return;
+            if (CurrentReorgPhase != ReorgPhase.None || Find.TickManager.TicksGame < ReorgCooldownUntilTick) return false;            
+			if (a == null || b == null || a.Dead || b.Dead || a.Downed || b.Downed || !a.Spawned || !b.Spawned)
+                return false;
 
             ThingWithComps wA = a.equipment?.Primary;
             ThingWithComps wB = b.equipment?.Primary;
 
-            if (wA == null && wB == null) return;
-
+            if (wA == null && wB == null) return false;
+			
             int now = Find.TickManager.TicksGame;
             PendingSwaps.RemoveAll(s => (s.A == a && s.B == b) || (s.A == b && s.B == a));
             PendingSwaps.Add(new PendingSwap
@@ -132,6 +132,7 @@ namespace RimTalkSwapSwipe
             string msg = $"{a.LabelShort} wants to swap weapons with {b.LabelShort}.";
             Messages.Message(msg, a, MessageTypeDefOf.NeutralEvent, false);
             Log.Message($"[RimTalk Swap & Swipe] {msg}");
+            return true;
         }
 
         public static void CompleteSwap(Pawn a, Pawn b)

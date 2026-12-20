@@ -74,7 +74,7 @@ namespace RimTalkSwapSwipe
                     .Where(p => p != speaker && !p.Dead && !p.Downed && !p.WorkTagIsDisabled(WorkTags.Violent))
                     .OrderBy(p => p.Position.DistanceTo(speaker.Position))
                     .FirstOrDefault();
-                if (target != null && CanTriggerPairSwap(speaker, target)) WeaponHelper.SwapWeapons(speaker, target);
+                if (target != null && CanTriggerPairSwap(speaker, target) && WeaponHelper.SwapWeapons(speaker, target)) MarkPairTriggered(speaker, target);
                 return false;
             }
 
@@ -100,8 +100,8 @@ namespace RimTalkSwapSwipe
                     .Where(p => p != speaker && !p.Dead && !p.Downed)
                     .OrderBy(p => p.Position.DistanceTo(speaker.Position))
                     .FirstOrDefault();
-                if (target != null && CanTriggerPairSwap(speaker, target)) ItemSwapHelper.RequestSwapItems(speaker, target);
-                return false;
+                if (target != null && CanTriggerPairSwap(speaker, target) && ItemSwapHelper.RequestSwapItems(speaker, target)) MarkPairTriggered(speaker, target);
+				return false;
             }
 
             if (string.Equals(intentName, "swap_apparel", StringComparison.OrdinalIgnoreCase) && speaker != null)
@@ -112,8 +112,8 @@ namespace RimTalkSwapSwipe
                     .Where(p => p != speaker && !p.Dead && !p.Downed)
                     .OrderBy(p => p.Position.DistanceTo(speaker.Position))
                     .FirstOrDefault();
-                if (target != null && CanTriggerPairSwap(speaker, target)) ApparelSwapHelper.RequestSwapApparel(speaker, target, force: true);
-                return false;
+                if (target != null && CanTriggerPairSwap(speaker, target) && ApparelSwapHelper.RequestSwapApparel(speaker, target, force: true)) MarkPairTriggered(speaker, target);
+				return false;
             }
 
             return true;
@@ -121,21 +121,28 @@ namespace RimTalkSwapSwipe
 
         private static readonly Dictionary<(int, int), int> _lastSwapTriggerTick = new Dictionary<(int, int), int>();
 
-        internal static bool CanTriggerPairSwap(Pawn a, Pawn b)
+        // Returns true while this pawn pair is inside its swap cooldown. Does not start a cooldown.
+        internal static bool IsPairOnCooldown(Pawn a, Pawn b)
         {
-            if (a == null || b == null) return false;
+            if (a == null || b == null) return true;
             int id1 = Math.Min(a.thingIDNumber, b.thingIDNumber);
             int id2 = Math.Max(a.thingIDNumber, b.thingIDNumber);
-            var key = (id1, id2);
             int now = Find.TickManager.TicksGame;
-            if (_lastSwapTriggerTick.TryGetValue(key, out int lastTick) && now - lastTick < 1800)
-            {
-                return false;
-            }
-            _lastSwapTriggerTick[key] = now;
-            return true;
+            return _lastSwapTriggerTick.TryGetValue((id1, id2), out int lastTick) && now - lastTick < 1800;
         }
 
+        // Starts the 30-second cooldown. Call only after a swap request was accepted.
+        internal static void MarkPairTriggered(Pawn a, Pawn b)
+        {
+            if (a == null || b == null) return;
+            int id1 = Math.Min(a.thingIDNumber, b.thingIDNumber);
+            int id2 = Math.Max(a.thingIDNumber, b.thingIDNumber);
+            _lastSwapTriggerTick[(id1, id2)] = Find.TickManager.TicksGame;
+        }
+
+        // Kept under the old name so existing checks still compile. Read-only: never starts a cooldown.
+        internal static bool CanTriggerPairSwap(Pawn a, Pawn b) => !IsPairOnCooldown(a, b);
+		
         internal static void ClearActivePlayerOrders(Pawn pawn, params string[] keywords)
         {
             if (pawn == null) return;
@@ -278,16 +285,16 @@ namespace RimTalkSwapSwipe
                 string[] specificSlots = { "pants", "shirt", "t-shirt", "jacket", "parka", "helmet", "hat", "vest", "duster", "coat", "armor" };
                 bool explicitSingle = text.Contains("only ") || text.Contains("just ") || text.Contains("give ") || text.Contains("hand over ");
                 string apparelKeyword = explicitSingle ? specificSlots.FirstOrDefault(k => text.Contains(k)) : null;
-                ApparelSwapHelper.RequestSwapApparel(pawn, namedTarget, force: true, keyword: apparelKeyword);
-                return;
+                if (ApparelSwapHelper.RequestSwapApparel(pawn, namedTarget, force: true, keyword: apparelKeyword)) ExecutePatch.MarkPairTriggered(pawn, namedTarget);
+				return;
             }
 
             // 1e. 1v1 Item Swap
             if (mentionsItem && wantsSwapVerb && namedTarget != null)
             {
                 if (!ExecutePatch.CanTriggerPairSwap(pawn, namedTarget)) return;
-                ItemSwapHelper.RequestSwapItems(pawn, namedTarget);
-                return;
+                if (ItemSwapHelper.RequestSwapItems(pawn, namedTarget)) ExecutePatch.MarkPairTriggered(pawn, namedTarget);
+				return;
             }
 
             // 2. 1v1 Weapon Swap
@@ -303,7 +310,7 @@ namespace RimTalkSwapSwipe
                 if (weaponTarget != null)
                 {
                     if (!ExecutePatch.CanTriggerPairSwap(pawn, weaponTarget)) return;
-                    WeaponHelper.ExecuteEquipWeapon(pawn, null, weaponTarget);
+                    if (WeaponHelper.SwapWeapons(pawn, weaponTarget)) ExecutePatch.MarkPairTriggered(pawn, weaponTarget);
                     return;
                 }
             }
@@ -371,8 +378,9 @@ namespace RimTalkSwapSwipe
                 {
                     if ((text.Contains("swap_item") || text.Contains("swap item") || text.Contains("give item"))
                         && ExecutePatch.CanTriggerPairSwap(initiator, target))
-                    {
-                        ItemSwapHelper.RequestSwapItems(initiator, target);
+                    
+{
+                        if (ItemSwapHelper.RequestSwapItems(initiator, target)) ExecutePatch.MarkPairTriggered(initiator, target);
                     }
                     else if ((text.Contains("swap_apparel") || text.Contains("swap apparel") || text.Contains("swap clothes") || text.Contains("swap outfit"))
                         && ExecutePatch.CanTriggerPairSwap(initiator, target))
@@ -383,7 +391,7 @@ namespace RimTalkSwapSwipe
                         && !target.WorkTagIsDisabled(WorkTags.Violent)
                         && ExecutePatch.CanTriggerPairSwap(initiator, target))
                     {
-                        WeaponHelper.SwapWeapons(initiator, target);
+                        if (ApparelSwapHelper.RequestSwapApparel(initiator, target, force: true)) ExecutePatch.MarkPairTriggered(initiator, target);
                     }
                 }
             }
@@ -605,8 +613,10 @@ namespace RimTalkSwapSwipe
             for (int i = WeaponHelper.PendingSwaps.Count - 1; i >= 0; i--)
             {
                 var swap = WeaponHelper.PendingSwaps[i];
-                if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
                 {
+                    // Release player orders for both pawns, even though the swap never completed
+                    ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_weapon", "swap weapon");
+                    ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_weapon", "swap weapon");
                     WeaponHelper.PendingSwaps.RemoveAt(i);
                     continue;
                 }
@@ -641,6 +651,10 @@ namespace RimTalkSwapSwipe
                 var swap = ApparelSwapHelper.PendingApparelSwaps[i];
                 if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
                 {
+                {
+                    // Release player orders for both pawns, even though the swap never completed
+                    ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_apparel", "swap apparel", "swap clothes", "swap outfit");
+                    ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_apparel", "swap apparel", "swap clothes", "swap outfit");
                     ApparelSwapHelper.PendingApparelSwaps.RemoveAt(i);
                     continue;
                 }
@@ -675,6 +689,9 @@ namespace RimTalkSwapSwipe
                 var swap = ItemSwapHelper.PendingItemSwaps[i];
                 if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
                 {
+                    // Release player orders for both pawns, even though the swap never completed
+                    ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_item", "swap item", "give item");
+                    ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_item", "swap item", "give item");
                     ItemSwapHelper.PendingItemSwaps.RemoveAt(i);
                     continue;
                 }
