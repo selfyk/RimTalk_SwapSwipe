@@ -26,21 +26,25 @@ namespace RimTalkSwapSwipe
 
         public static readonly List<PendingItemSwap> PendingItemSwaps = new List<PendingItemSwap>();
 
-        // Queues an instant inventory swap; walks closer first if pawns are too far apart
-        public static void RequestSwapItems(Pawn a, Pawn b, string keywordA = null, string keywordB = null)
+        // Queues an instant inventory swap; walks closer first if pawns are too far apart.
+        // Returns true only when a swap was accepted (queued or completed), so the caller can start the cooldown.
+        public static bool RequestSwapItems(Pawn a, Pawn b, string keywordA = null, string keywordB = null)
         {
+            // Reject invalid or unavailable pawns
             if (a == null || b == null || a.Dead || b.Dead || a.Downed || b.Downed || !a.Spawned || !b.Spawned)
-                return;
+                return false;
 
             Thing itemA = FindInventoryItem(a, keywordA);
             Thing itemB = FindInventoryItem(b, keywordB);
 
+            // Neither pawn has anything to trade
             if (itemA == null && itemB == null)
             {
                 Messages.Message($"{a.LabelShort} and {b.LabelShort} have no items to swap.", a, MessageTypeDefOf.RejectInput, false);
-                return;
+                return false;
             }
 
+            // Too far apart: queue the swap and let the tick watcher walk the pawn over
             if (a.Position.DistanceTo(b.Position) > SwapRange)
             {
                 int now = Find.TickManager.TicksGame;
@@ -58,12 +62,14 @@ namespace RimTalkSwapSwipe
                 string msg = $"{a.LabelShort} is walking over to swap items with {b.LabelShort}.";
                 Messages.Message(msg, a, MessageTypeDefOf.NeutralEvent, false);
                 Log.Message($"[RimTalk Swap & Swipe] {msg}");
-                return;
+                return true;
             }
 
+            // Already close enough: swap right away
             CompleteItemSwap(a, b, keywordA, keywordB);
+            return true;
         }
-
+		
         // Transfers items directly between inventory containers (no discussion, no dropping)
         public static void CompleteItemSwap(Pawn a, Pawn b, string keywordA = null, string keywordB = null)
         {
