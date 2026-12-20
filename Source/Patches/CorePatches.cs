@@ -360,12 +360,8 @@ namespace RimTalkSwapSwipe
             bool wantsWeaponTrade = (mentionsWeapon && (wantsSwapVerb || text.Contains("take") || text.Contains("grab") || text.Contains("use")));
             if (wantsWeaponTrade && ExecutePatch.IsFallbackSwapAllowed(text))
             {
-                Pawn weaponTarget = namedTarget ?? (wantsSwapVerb
-                    ? pawn.Map?.mapPawns.FreeColonistsSpawned
-                        .Where(p => p != pawn && !p.Dead && !p.Downed)
-                        .OrderBy(p => p.Position.DistanceTo(pawn.Position))
-                        .FirstOrDefault()
-                    : null);
+                // Never fall back to the nearest colonist; only the named one counts
+                Pawn weaponTarget = namedTarget;
                 if (weaponTarget != null)
                 {
                     if (!ExecutePatch.CanTriggerPairSwap(pawn, weaponTarget)) return;
@@ -451,10 +447,30 @@ namespace RimTalkSwapSwipe
             if (actor == null) return;
 
             // The partner must be named in the message. Never fall back to the nearest colonist.
-            Pawn target = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(
-                p => p != actor && !p.Dead && !p.Downed && text.Contains(p.LabelShort.ToLowerInvariant()));
-            if (target == null) return;
+            Pawn named = map.mapPawns.AllPawnsSpawned
+                .FirstOrDefault(p => p != actor && p.RaceProps.Humanlike && !p.Dead
+                    && text.Contains(p.LabelShort.ToLowerInvariant()));
 
+            if (named == null)
+            {
+                Messages.Message("There's no colonist with that name.", MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+
+            if (!named.IsColonist)
+            {
+                // Non-colonist humans: future stealing mechanic will hook in here
+                Messages.Message($"{named.LabelShort} is not a colonist, so they can't swap with you.", named, MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+
+            if (named.Downed)
+            {
+                Messages.Message($"{named.LabelShort} is downed and can't swap right now.", named, MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+
+            Pawn target = named;
             ExecutePatch.RecordNamedTarget(target, text);
 
             switch (kind)
@@ -771,10 +787,11 @@ namespace RimTalkSwapSwipe
                 var swap = ItemSwapHelper.PendingItemSwaps[i];
                 if (swap.A == null || swap.B == null || swap.A.Dead || swap.B.Dead || !swap.A.Spawned || !swap.B.Spawned || now > swap.ExpireTick)
                 {
-                    // Release player orders for both pawns, even though the swap never completed
+                    // Tell the player the swap was dropped, instead of failing silently
+                    Messages.Message("An item swap was cancelled because it could not be completed.", MessageTypeDefOf.RejectInput, false);
                     // Release player orders for both pawns, even though the swap never completed
                     ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_item", "swap item", "give item");
-                    ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_item", "swap item", "give item");
+					ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_item", "swap item", "give item");
                     ItemSwapHelper.PendingItemSwaps.RemoveAt(i);
                     continue;
                 }

@@ -34,6 +34,14 @@ namespace RimTalkSwapSwipe
             if (a == null || b == null || a.Dead || b.Dead || a.Downed || b.Downed || !a.Spawned || !b.Spawned)
                 return false;
 
+            // Sleeping pawns cannot walk over or trade, so refuse up front instead of queuing a dead swap
+            if (a.InBed() || b.InBed())
+            {
+                Pawn sleeper = a.InBed() ? a : b;
+                Messages.Message($"{sleeper.LabelShort} is asleep and can't swap right now.", sleeper, MessageTypeDefOf.RejectInput, false);
+                return false;
+            }
+
             Thing itemA = FindInventoryItem(a, keywordA);
             Thing itemB = FindInventoryItem(b, keywordB);
 
