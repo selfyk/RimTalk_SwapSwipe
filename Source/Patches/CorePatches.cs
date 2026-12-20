@@ -14,6 +14,9 @@ namespace RimTalkSwapSwipe
     [HarmonyPatch]
     public static class ExecutePatch
     {
+        public static Pawn LastSpeaker;
+        public static int LastTick = -1;
+
         static MethodBase TargetMethod()
         {
             return AccessTools.Method("RimTalkExpandActions.Memory.AI.ActionExecutor:Execute");
@@ -21,42 +24,70 @@ namespace RimTalkSwapSwipe
 
         static bool Prefix(string intentName, Pawn speaker, Pawn listener)
         {
+            bool anyReorgActive = WeaponHelper.CurrentReorgPhase != WeaponHelper.ReorgPhase.None
+                || ApparelSwapHelper.CurrentApparelReorgPhase != ApparelSwapHelper.ApparelReorgPhase.None;
+
             if (string.Equals(intentName, "reorganize_weapons", StringComparison.OrdinalIgnoreCase) && speaker?.Map != null)
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
-                WeaponHelper.CancelActiveReorg();
-                WeaponHelper.ReorganizeColonyWeapons(speaker.Map);
+                LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
+                if (WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.None
+                    && Find.TickManager.TicksGame >= WeaponHelper.ReorgCooldownUntilTick)
+                {
+                    WeaponHelper.ReorganizeColonyWeapons(speaker.Map);
+                }
+                return false;
+            }
+
+            if (string.Equals(intentName, "reorganize_apparel", StringComparison.OrdinalIgnoreCase) && speaker?.Map != null)
+            {
+                if (!EquipWeaponSettings.enableEquipWeapon) return false;
+                LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
+                if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.None
+                    && Find.TickManager.TicksGame >= ApparelSwapHelper.ApparelReorgCooldownUntilTick)
+                {
+                    ApparelSwapHelper.ReorganizeColonyApparel(speaker.Map);
+                }
                 return false;
             }
 
             if (string.Equals(intentName, "drop_weapon", StringComparison.OrdinalIgnoreCase)
-                && (WeaponHelper.CurrentReorgPhase != WeaponHelper.ReorgPhase.None
-                    || WeaponHelper.PendingSwaps.Exists(s => s.A == speaker || s.B == speaker)))
+                && (anyReorgActive || WeaponHelper.PendingSwaps.Exists(s => s.A == speaker || s.B == speaker)))
             {
                 return false; // Block individual drops during group gathering or 1v1 swap
+            }
+
+            if (anyReorgActive && (
+                string.Equals(intentName, "swap_weapon", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(intentName, "equip_weapon", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(intentName, "swap_item", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(intentName, "swap_apparel", StringComparison.OrdinalIgnoreCase)))
+            {
+                return false; // Do not let 1v1 swaps interrupt an active group reorganization
             }
 
             if (string.Equals(intentName, "swap_weapon", StringComparison.OrdinalIgnoreCase) && speaker != null)
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
+                LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
                 Pawn target = listener ?? speaker.Map?.mapPawns.FreeColonistsSpawned
                     .Where(p => p != speaker && !p.Dead && !p.Downed && !p.WorkTagIsDisabled(WorkTags.Violent))
                     .OrderBy(p => p.Position.DistanceTo(speaker.Position))
                     .FirstOrDefault();
-                if (target != null) WeaponHelper.SwapWeapons(speaker, target);
+                if (target != null && CanTriggerPairSwap(speaker, target)) WeaponHelper.SwapWeapons(speaker, target);
                 return false;
             }
 
             if (string.Equals(intentName, "equip_weapon", StringComparison.OrdinalIgnoreCase) && speaker != null)
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
-                if (WeaponHelper.CurrentReorgPhase != WeaponHelper.ReorgPhase.None
-                    || Find.TickManager.TicksGame < WeaponHelper.ReorgCooldownUntilTick)
+                if (Find.TickManager.TicksGame < WeaponHelper.ReorgCooldownUntilTick)
                     return false;
 
                 if (WeaponHelper.PendingSwaps.Exists(s => s.A == speaker))
                     return false;
 
+                LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
                 WeaponHelper.ExecuteEquipWeapon(speaker);
                 return false;
             }
@@ -64,33 +95,86 @@ namespace RimTalkSwapSwipe
             if (string.Equals(intentName, "swap_item", StringComparison.OrdinalIgnoreCase) && speaker != null)
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
+                LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
                 Pawn target = listener ?? speaker.Map?.mapPawns.FreeColonistsSpawned
                     .Where(p => p != speaker && !p.Dead && !p.Downed)
                     .OrderBy(p => p.Position.DistanceTo(speaker.Position))
                     .FirstOrDefault();
-                if (target != null) ItemSwapHelper.RequestSwapItems(speaker, target);
+                if (target != null && CanTriggerPairSwap(speaker, target)) ItemSwapHelper.RequestSwapItems(speaker, target);
                 return false;
             }
 
             if (string.Equals(intentName, "swap_apparel", StringComparison.OrdinalIgnoreCase) && speaker != null)
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
+                LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
                 Pawn target = listener ?? speaker.Map?.mapPawns.FreeColonistsSpawned
                     .Where(p => p != speaker && !p.Dead && !p.Downed)
                     .OrderBy(p => p.Position.DistanceTo(speaker.Position))
                     .FirstOrDefault();
-                if (target != null) ApparelSwapHelper.RequestSwapApparel(speaker, target, force: true);
-                return false;
-            }
-
-            if (string.Equals(intentName, "reorganize_apparel", StringComparison.OrdinalIgnoreCase) && speaker?.Map != null)
-            {
-                if (!EquipWeaponSettings.enableEquipWeapon) return false;
-                ApparelSwapHelper.ReorganizeColonyApparel(speaker.Map);
+                if (target != null && CanTriggerPairSwap(speaker, target)) ApparelSwapHelper.RequestSwapApparel(speaker, target, force: true);
                 return false;
             }
 
             return true;
+        }
+
+        private static readonly Dictionary<(int, int), int> _lastSwapTriggerTick = new Dictionary<(int, int), int>();
+
+        internal static bool CanTriggerPairSwap(Pawn a, Pawn b)
+        {
+            if (a == null || b == null) return false;
+            int id1 = Math.Min(a.thingIDNumber, b.thingIDNumber);
+            int id2 = Math.Max(a.thingIDNumber, b.thingIDNumber);
+            var key = (id1, id2);
+            int now = Find.TickManager.TicksGame;
+            if (_lastSwapTriggerTick.TryGetValue(key, out int lastTick) && now - lastTick < 1800)
+            {
+                return false;
+            }
+            _lastSwapTriggerTick[key] = now;
+            return true;
+        }
+
+        internal static void ClearActivePlayerOrders(Pawn pawn, params string[] keywords)
+        {
+            if (pawn == null) return;
+            try
+            {
+                var pendingType = AccessTools.TypeByName("RimTalkOrders.Pending");
+                if (pendingType != null)
+                {
+                    AccessTools.Method(pendingType, "ClearFor", new[] { typeof(Pawn) })?.Invoke(null, new object[] { pawn });
+                }
+
+                if (pawn.AllComps == null || keywords == null || keywords.Length == 0) return;
+                foreach (var comp in pawn.AllComps)
+                {
+                    if (comp == null) continue;
+                    string typeName = comp.GetType().FullName ?? "";
+                    if (typeName.IndexOf("Memory", StringComparison.OrdinalIgnoreCase) < 0
+                        && typeName.IndexOf("Order", StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+
+                    var fields = comp.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    foreach (var f in fields)
+                    {
+                        if (f.Name.IndexOf("Order", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (f.GetValue(comp) is System.Collections.IList list)
+                        {
+                            for (int i = list.Count - 1; i >= 0; i--)
+                            {
+                                string entry = list[i]?.ToString() ?? "";
+                                if (keywords.Any(k => entry.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    list.RemoveAt(i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
         }
     }
 
@@ -108,6 +192,10 @@ namespace RimTalkSwapSwipe
         {
             if (!EquipWeaponSettings.enableEquipWeapon) return;
             if (pawn == null || string.IsNullOrEmpty(__result)) return;
+
+            // Avoid double-triggering right after ExecutePatch handled an <action> for this pawn
+            if (ExecutePatch.LastSpeaker == pawn && Find.TickManager.TicksGame - ExecutePatch.LastTick <= 5)
+                return;
 
             // Buffer AI-generated lines during weapon reorganization for smooth playback
             if (WeaponHelper.IsBufferingAI || WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.Discussing)
@@ -143,26 +231,31 @@ namespace RimTalkSwapSwipe
             bool mentionsItem = (text.Contains("item") || text.Contains("medicine") || text.Contains("meal") || text.Contains("ration") || text.Contains("wood") || text.Contains("inventory"))
                 && !mentionsWeapon && !mentionsApparel;
 
-            bool wantsSwapVerb = text.Contains("swap") || text.Contains("switch") || text.Contains("trade") || text.Contains("exchange");
+            bool wantsSwapVerb = text.Contains("swap") || text.Contains("switch") || text.Contains("trade") || text.Contains("exchange")
+                || text.Contains("give") || text.Contains("hand") || text.Contains("pass") || text.Contains("lend") || text.Contains("share");
             
             // Check for specific colonist names (prioritizes 1v1)
             Pawn namedTarget = pawn.Map?.mapPawns.FreeColonistsSpawned.FirstOrDefault(
                 p => p != pawn && text.Contains(p.LabelShort.ToLowerInvariant()));
 
-            // 1b. Apparel Reorg (only if NO named target)
-            if (mentionsApparel && namedTarget == null && (text.Contains("everyone") || text.Contains("all of you") || text.Contains("gather") || text.Contains("reorganize")))
+            // 1b. Apparel Reorg
+            bool explicitApparelReorg = text.Contains("reorganize") || text.Contains("reorg");
+            if (mentionsApparel && (explicitApparelReorg || namedTarget == null) && (explicitApparelReorg || text.Contains("everyone") || text.Contains("all of you") || text.Contains("gather") || text.Contains("compare") || text.Contains("check our")))
             {
-                if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.None)
+                if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.None
+                    && Find.TickManager.TicksGame >= ApparelSwapHelper.ApparelReorgCooldownUntilTick)
                 {
                     ApparelSwapHelper.ReorganizeColonyApparel(pawn.Map);
                 }
                 return;
             }
 
-            // 1c. Weapon Reorg (only if NO named target)
-            if (mentionsWeapon && namedTarget == null && (text.Contains("everyone") || text.Contains("all of you") || text.Contains("gather") || text.Contains("reorganize")))
+            // 1c. Weapon Reorg
+            bool explicitWeaponReorg = text.Contains("reorganize") || text.Contains("reorg");
+            if (mentionsWeapon && (explicitWeaponReorg || namedTarget == null) && (explicitWeaponReorg || text.Contains("everyone") || text.Contains("all of you") || text.Contains("gather")))
             {
-                if (WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.None)
+                if (WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.None
+                    && Find.TickManager.TicksGame >= WeaponHelper.ReorgCooldownUntilTick)
                 {
                     WeaponHelper.PendingSwaps.Clear();
                     WeaponHelper.ReorganizeColonyWeapons(pawn.Map);
@@ -178,26 +271,41 @@ namespace RimTalkSwapSwipe
                 && __result.IndexOf("equip_weapon", StringComparison.OrdinalIgnoreCase) < 0;
             if (hasOtherAction) return;
 
-            // 1d. 1v1 Apparel Swap
+            // 1d. 1v1 Apparel Swap (only filter to a single slot if explicitly requested)
             if (mentionsApparel && wantsSwapVerb && namedTarget != null)
             {
-                ApparelSwapHelper.RequestSwapApparel(pawn, namedTarget, force: true);
+                if (!ExecutePatch.CanTriggerPairSwap(pawn, namedTarget)) return;
+                string[] specificSlots = { "pants", "shirt", "t-shirt", "jacket", "parka", "helmet", "hat", "vest", "duster", "coat", "armor" };
+                bool explicitSingle = text.Contains("only ") || text.Contains("just ") || text.Contains("give ") || text.Contains("hand over ");
+                string apparelKeyword = explicitSingle ? specificSlots.FirstOrDefault(k => text.Contains(k)) : null;
+                ApparelSwapHelper.RequestSwapApparel(pawn, namedTarget, force: true, keyword: apparelKeyword);
                 return;
             }
 
             // 1e. 1v1 Item Swap
             if (mentionsItem && wantsSwapVerb && namedTarget != null)
             {
+                if (!ExecutePatch.CanTriggerPairSwap(pawn, namedTarget)) return;
                 ItemSwapHelper.RequestSwapItems(pawn, namedTarget);
                 return;
             }
 
             // 2. 1v1 Weapon Swap
             bool wantsWeaponTrade = (mentionsWeapon && (wantsSwapVerb || text.Contains("take") || text.Contains("grab") || text.Contains("use")));
-            if (wantsWeaponTrade && namedTarget != null)
+            if (wantsWeaponTrade)
             {
-                WeaponHelper.ExecuteEquipWeapon(pawn, null, namedTarget);
-                return;
+                Pawn weaponTarget = namedTarget ?? (wantsSwapVerb
+                    ? pawn.Map?.mapPawns.FreeColonistsSpawned
+                        .Where(p => p != pawn && !p.Dead && !p.Downed)
+                        .OrderBy(p => p.Position.DistanceTo(pawn.Position))
+                        .FirstOrDefault()
+                    : null);
+                if (weaponTarget != null)
+                {
+                    if (!ExecutePatch.CanTriggerPairSwap(pawn, weaponTarget)) return;
+                    WeaponHelper.ExecuteEquipWeapon(pawn, null, weaponTarget);
+                    return;
+                }
             }
 
             // 3. Generic upgrade trigger
@@ -206,6 +314,78 @@ namespace RimTalkSwapSwipe
             {
                 if (text.Contains("grab my ") || text.Contains("drop the ")) return;
                 WeaponHelper.ExecuteEquipWeapon(pawn);
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    public static class PlayerCommandPatch
+    {
+        static MethodBase TargetMethod()
+        {
+            var type = AccessTools.TypeByName("RimTalk.Service.CustomDialogueService");
+            if (type == null) return null;
+
+            return AccessTools.Method(type, "ExecuteDialogue", new Type[] { typeof(Pawn), typeof(Pawn), typeof(string), typeof(bool) })
+                ?? AccessTools.Method(type, "ExecuteDialogue", new Type[] { typeof(Pawn), typeof(string) })
+                ?? AccessTools.GetDeclaredMethods(type)?.FirstOrDefault(m => m.Name == "ExecuteDialogue");
+        }
+
+        static bool Prepare() => TargetMethod() != null;
+
+        static void Postfix(Pawn initiator, Pawn recipient, string message)
+        {
+            if (!EquipWeaponSettings.enableEquipWeapon || string.IsNullOrEmpty(message)) return;
+            Map map = initiator?.Map ?? Find.CurrentMap;
+            if (map == null) return;
+
+            string text = message.ToLowerInvariant();
+            if (text.Contains("reorganize_weapons") || text.Contains("reorg weapon") || (text.Contains("reorganize") && text.Contains("weapon")))
+            {
+                if (WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.None
+                    && Find.TickManager.TicksGame >= WeaponHelper.ReorgCooldownUntilTick)
+                {
+                    WeaponHelper.ReorganizeColonyWeapons(map);
+                }
+            }
+            else if (text.Contains("reorganize_apparel") || text.Contains("reorg apparel") || text.Contains("reorg clothes") || text.Contains("reorg outfit") || (text.Contains("reorganize") && (text.Contains("apparel") || text.Contains("outfit") || text.Contains("clothes"))))
+            {
+                if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.None
+                    && Find.TickManager.TicksGame >= ApparelSwapHelper.ApparelReorgCooldownUntilTick)
+                {
+                    ApparelSwapHelper.ReorganizeColonyApparel(map);
+                }
+            }
+            else if (initiator != null)
+            {
+                Pawn target = (recipient != null && recipient != initiator && !recipient.Dead && !recipient.Downed)
+                    ? recipient
+                    : map.mapPawns.FreeColonistsSpawned.FirstOrDefault(
+                        p => p != initiator && !p.Dead && !p.Downed && text.Contains(p.LabelShort.ToLowerInvariant()))
+                        ?? map.mapPawns.FreeColonistsSpawned
+                            .Where(p => p != initiator && !p.Dead && !p.Downed)
+                            .OrderBy(p => p.Position.DistanceTo(initiator.Position))
+                            .FirstOrDefault();
+
+                if (target != null)
+                {
+                    if ((text.Contains("swap_item") || text.Contains("swap item") || text.Contains("give item"))
+                        && ExecutePatch.CanTriggerPairSwap(initiator, target))
+                    {
+                        ItemSwapHelper.RequestSwapItems(initiator, target);
+                    }
+                    else if ((text.Contains("swap_apparel") || text.Contains("swap apparel") || text.Contains("swap clothes") || text.Contains("swap outfit"))
+                        && ExecutePatch.CanTriggerPairSwap(initiator, target))
+                    {
+                        ApparelSwapHelper.RequestSwapApparel(initiator, target, force: true);
+                    }
+                    else if ((text.Contains("swap_weapon") || text.Contains("swap weapon"))
+                        && !target.WorkTagIsDisabled(WorkTags.Violent)
+                        && ExecutePatch.CanTriggerPairSwap(initiator, target))
+                    {
+                        WeaponHelper.SwapWeapons(initiator, target);
+                    }
+                }
             }
         }
     }
@@ -224,7 +404,7 @@ namespace RimTalkSwapSwipe
             if (__result.Contains("swap_apparel")) return;
 
             string anchor = "drop_weapon = drops the weapon they are holding;";
-            string injection = "swap_item = ONLY for inventory items; swap_apparel = swaps worn clothes/armor directly without undressing; reorganize_apparel = telling EVERYONE to gather and compare outfits; swap_weapon = swaps held weapons directly between two colonists; equip_weapon = picks up best reachable weapon; reorganize_weapons = telling EVERYONE to gather and drop weapons for redistribution; " + anchor;
+            string injection = "swap_item = ONLY for inventory items; swap_apparel = swaps worn clothes/armor directly without undressing; reorganize_apparel = telling EVERYONE to gather and compare outfits; swap_weapon = swaps held weapons directly between two colonists; equip_weapon = picks up best reachable weapon; reorganize_weapons = telling EVERYONE to gather and drop weapons for redistribution (NEVER use drop_weapon for reorganize_weapons or swap_weapon); " + anchor;
             __result += " " + injection;
         }
     }
@@ -241,26 +421,66 @@ namespace RimTalkSwapSwipe
             if (ApparelSwapHelper.PendingApparelReorgMap != null)
             {
                 Map map = ApparelSwapHelper.PendingApparelReorgMap;
-                if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.Gathering)
+                var participants = map.mapPawns.FreeColonistsSpawned
+                    .Where(p => !p.Dead && !p.Downed && p.apparel != null)
+                    .ToList();
+
+                // Keep everyone standing in the circle and facing the center
+                foreach (Pawn p in participants)
                 {
-                    var participants = map.mapPawns.FreeColonistsSpawned
-                        .Where(p => !p.Dead && !p.Downed && p.apparel != null)
-                        .ToList();
-
-                    bool allArrived = participants.Count > 0 && participants.All(p => p.Position.DistanceTo(ApparelSwapHelper.ApparelGatherSpot) < 5f);
-
-                    foreach (Pawn p in participants)
+                    if (p.Position.DistanceTo(ApparelSwapHelper.ApparelGatherSpot) < 4.5f)
                     {
-                        if (p.Position.DistanceTo(ApparelSwapHelper.ApparelGatherSpot) < 4f)
+                        if (p.CurJobDef != JobDefOf.Wait_MaintainPosture && p.CurJobDef != JobDefOf.Goto)
+                        {
+                            Job waitJob = JobMaker.MakeJob(JobDefOf.Wait_MaintainPosture);
+                            waitJob.expiryInterval = 200;
+                            p.jobs.TryTakeOrderedJob(waitJob, JobTag.Misc, false);
+                        }
+                        if (p.CurJobDef != JobDefOf.Goto)
                         {
                             p.rotationTracker.FaceCell(ApparelSwapHelper.ApparelGatherSpot);
                         }
                     }
+                }
+
+                if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.Gathering)
+                {
+                    bool allArrived = participants.Count > 0 && participants.All(p =>
+                        p.Position.DistanceTo(ApparelSwapHelper.ApparelGatherSpot) <= 3.5f
+                        && p.CurJobDef != JobDefOf.Goto);
 
                     if ((allArrived && now >= ApparelSwapHelper.ApparelReorgMinGatherTick) || now >= ApparelSwapHelper.ApparelReorgNextTick)
                     {
-                        ApparelSwapHelper.CompleteReorganizeApparel(map);
-                        ApparelSwapHelper.CancelApparelReorg();
+                        ApparelSwapHelper.CurrentApparelReorgPhase = ApparelSwapHelper.ApparelReorgPhase.Discussing;
+                        ApparelSwapHelper.ApparelDiscussStep = 0;
+                        ApparelSwapHelper.ApparelReorgNextTick = now + 30;
+                        Messages.Message("Colonists are comparing outfits...", MessageTypeDefOf.NeutralEvent, false);
+                    }
+                }
+                else if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.Discussing)
+                {
+                    if (now >= ApparelSwapHelper.ApparelReorgNextTick)
+                    {
+                        if (ApparelSwapHelper.ApparelDiscussStep < participants.Count)
+                        {
+                            Pawn speaker = participants[ApparelSwapHelper.ApparelDiscussStep];
+                            string[] lines = { "Comparing outfits...", "Checking my gear...", "How's my armor?", "Anyone want to trade?" };
+                            MoteMaker.ThrowText(speaker.DrawPos, speaker.Map, lines[ApparelSwapHelper.ApparelDiscussStep % lines.Length], Color.white);
+                            TalkAnimState.CurrentSpeaker = speaker;
+                            TalkAnimState.AnimateUntilTick = now + 50;
+                            ApparelSwapHelper.ApparelDiscussStep++;
+                            ApparelSwapHelper.ApparelReorgNextTick = now + 60;
+                        }
+                        else
+                        {
+                            ApparelSwapHelper.CompleteReorganizeApparel(map);
+                            ApparelSwapHelper.CancelApparelReorg();
+                            ApparelSwapHelper.ApparelReorgCooldownUntilTick = now + 600;
+                            foreach (var p in map.mapPawns.FreeColonistsSpawned)
+                            {
+                                ExecutePatch.ClearActivePlayerOrders(p, "reorganize_apparel", "reorg apparel", "reorg clothes", "reorg outfit", "swap_apparel");
+                            }
+                        }
                     }
                 }
             }
@@ -288,9 +508,23 @@ namespace RimTalkSwapSwipe
                     }
                 }
 
-                bool allArrived = participants.Count > 0 && participants.All(p => p.Position.DistanceTo(WeaponHelper.ReorgGatherSpot) < 5f);
+                bool allArrived = participants.Count > 0 && participants.All(p =>
+                    p.Position.DistanceTo(WeaponHelper.ReorgGatherSpot) <= 3.5f
+                    && p.CurJobDef != JobDefOf.Goto);
+
+                if (WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.Gathering)
+                {
+                    if ((allArrived && now >= WeaponHelper.ReorgMinGatherTick) || now >= WeaponHelper.PendingReorgTick)
+                    {
+                        if (WeaponHelper.ReorgDropDelayTick < 0)
+                        {
+                            WeaponHelper.ReorgDropDelayTick = now + 60; // Brief pause so everyone stops together before dropping
+                        }
+                    }
+                }
+
                 bool readyToAdvance = WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.Gathering
-                    ? ((allArrived && now >= WeaponHelper.ReorgMinGatherTick) || now >= WeaponHelper.PendingReorgTick)
+                    ? (WeaponHelper.ReorgDropDelayTick > 0 && now >= WeaponHelper.ReorgDropDelayTick)
                     : (now >= WeaponHelper.PendingReorgTick);
 
                 if (readyToAdvance)
@@ -309,7 +543,10 @@ namespace RimTalkSwapSwipe
                         foreach (var d in WeaponHelper.PendingDecisions)
                         {
                             if (d.Pawn == null || d.Weapon == null) continue;
-                            WeaponHelper.TriggerRimTalkSpeech(d.Pawn, null, $"[WEAPON MEETING] I'll take the {d.Weapon.LabelShort}.");
+                            var shoot = d.Pawn.skills?.GetSkill(SkillDefOf.Shooting);
+                            var melee = d.Pawn.skills?.GetSkill(SkillDefOf.Melee);
+                            string skillInfo = $"Shooting {shoot?.Level ?? 0} ({shoot?.passion}), Melee {melee?.Level ?? 0} ({melee?.passion})";
+                            WeaponHelper.TriggerRimTalkSpeech(d.Pawn, null, $"[WEAPON MEETING] My skills: {skillInfo}. I'll take the {d.Weapon.LabelShort}.");
                         }
                         WeaponHelper.NextAnnounceTick = now + 120;
                         WeaponHelper.PendingReorgTick = now + 120 + (WeaponHelper.PendingDecisions.Count * 180);
@@ -318,8 +555,25 @@ namespace RimTalkSwapSwipe
                     {
                         if (!WeaponHelper.PendingDecisions.Any(d => !d.Announced))
                         {
+                            Pawn lead = WeaponHelper.PendingDecisions.FirstOrDefault(d => d.Pawn != null && d.Pawn.Spawned)?.Pawn;
+                            if (lead != null)
+                            {
+                                string[] agreeLines =
+                                {
+                                    "Everyone good with that? Let's gear up!",
+                                    "Agreed? Grab your weapons!",
+                                    "Sound fair? Let's get armed.",
+                                    "All set on this? Time to equip."
+                                };
+                                WeaponHelper.ShowInstantBubble(lead, null, agreeLines[Rand.Range(0, agreeLines.Length)]);
+                            }
                             WeaponHelper.CompleteReorganize(map);
                             WeaponHelper.CancelActiveReorg();
+                            WeaponHelper.ReorgCooldownUntilTick = now + 600;
+                            foreach (var p in map.mapPawns.FreeColonistsSpawned)
+                            {
+                                ExecutePatch.ClearActivePlayerOrders(p, "reorganize_weapons", "reorg weapon", "swap_weapon");
+                            }
                         }
                         else
                         {
@@ -366,24 +620,17 @@ namespace RimTalkSwapSwipe
                     swap.A.jobs.TryTakeOrderedJob(gotoJob, JobTag.Misc, false);
                 }
 
-                if (swap.A.Position.DistanceTo(swap.B.Position) <= 2.2f)
+                if (swap.A.Position.DistanceTo(swap.B.Position) <= 2.0f)
                 {
-                    swap.A.rotationTracker.FaceTarget(swap.B);
-                    swap.B.rotationTracker.FaceTarget(swap.A);
-
-                    if (swap.DiscussUntilTick < 0)
-                    {
-                        swap.DiscussUntilTick = now + 60;
-                        string[] agrees = { "Sure.", "Okay.", "Deal.", "Let's trade." };
-                        MoteMaker.ThrowText(swap.B.DrawPos, swap.B.Map, agrees[Rand.Range(0, agrees.Length)], Color.white);
-                        TalkAnimState.CurrentSpeaker = swap.B;
-                        TalkAnimState.AnimateUntilTick = now + 60;
+                    HoldAndFacePair(swap.A, swap.B, 120);
+                    string[] prompts = { "Let's swap weapons.", "Trade weapons?", "Switch weapons?" };
+                    string[] agrees = { "Sure.", "Okay.", "Deal.", "Let's trade." };
+                    if (!RunBackToBackDialog(swap.A, swap.B, ref swap.DiscussStep, ref swap.DiscussUntilTick, now, prompts, agrees))
                         continue;
-                    }
-
-                    if (now < swap.DiscussUntilTick) continue;
 
                     WeaponHelper.CompleteSwap(swap.A, swap.B);
+                    ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_weapon", "swap weapon");
+                    ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_weapon", "swap weapon");
                     WeaponHelper.PendingSwaps.RemoveAt(i);
                 }
             }
@@ -407,24 +654,17 @@ namespace RimTalkSwapSwipe
                     swap.A.jobs.TryTakeOrderedJob(gotoJob, JobTag.Misc, false);
                 }
 
-                if (swap.A.Position.DistanceTo(swap.B.Position) <= 2.2f)
+                if (swap.A.Position.DistanceTo(swap.B.Position) <= 2.0f)
                 {
-                    swap.A.rotationTracker.FaceTarget(swap.B);
-                    swap.B.rotationTracker.FaceTarget(swap.A);
-
-                    if (swap.DiscussUntilTick < 0)
-                    {
-                        swap.DiscussUntilTick = now + 60;
-                        string reply = ApparelSwapHelper.GetPersonalityApparelReply(swap.B, swap.ApparelA.LabelShort);
-                        WeaponHelper.ShowInstantBubble(swap.B, swap.A, reply);
-                        TalkAnimState.CurrentSpeaker = swap.B;
-                        TalkAnimState.AnimateUntilTick = now + 60;
+                    HoldAndFacePair(swap.A, swap.B, 120);
+                    string[] prompts = { "Let's swap clothes.", "Trade outfits?", "Want to switch clothes?", "Swap clothes with me?" };
+                    string[] agrees = { "Okay.", "Sure.", "Deal.", "Sounds good." };
+                    if (!RunBackToBackDialog(swap.A, swap.B, ref swap.DiscussStep, ref swap.DiscussUntilTick, now, prompts, agrees))
                         continue;
-                    }
 
-                    if (now < swap.DiscussUntilTick) continue;
-
-                    ApparelSwapHelper.CompleteApparelSwap(swap.A, swap.B, swap.ApparelA, swap.ApparelB);
+                    ApparelSwapHelper.CompleteApparelSwap(swap.A, swap.B, swap.ApparelAList, swap.ApparelBList);
+                    ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_apparel", "swap apparel");
+                    ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_apparel", "swap apparel");
                     ApparelSwapHelper.PendingApparelSwaps.RemoveAt(i);
                 }
             }
@@ -447,12 +687,63 @@ namespace RimTalkSwapSwipe
                     swap.A.jobs.TryTakeOrderedJob(gotoJob, JobTag.Misc, false);
                 }
 
-                if (swap.A.Position.DistanceTo(swap.B.Position) <= 4.5f)
+                if (swap.A.Position.DistanceTo(swap.B.Position) <= 2.0f)
                 {
+                    HoldAndFacePair(swap.A, swap.B, 120);
+                    string[] prompts = { "Let's trade items.", "Swap items?", "Want to trade?" };
+                    string[] agrees = { "Okay.", "Sure.", "Deal." };
+                    if (!RunBackToBackDialog(swap.A, swap.B, ref swap.DiscussStep, ref swap.DiscussUntilTick, now, prompts, agrees))
+                        continue;
+
                     ItemSwapHelper.CompleteItemSwap(swap.A, swap.B, swap.ItemKeywordA, swap.ItemKeywordB);
+                    ExecutePatch.ClearActivePlayerOrders(swap.A, "swap_item", "swap item", "give item");
+                    ExecutePatch.ClearActivePlayerOrders(swap.B, "swap_item", "swap item", "give item");
                     ItemSwapHelper.PendingItemSwaps.RemoveAt(i);
                 }
             }
+        }
+
+        private static bool RunBackToBackDialog(Pawn a, Pawn b, ref int step, ref int untilTick, int now, string[] prompts, string[] replies)
+        {
+            if (step == 0)
+            {
+                step = 1;
+                untilTick = now + 50;
+                MoteMaker.ThrowText(a.DrawPos, a.Map, prompts[Rand.Range(0, prompts.Length)], Color.white);
+                TalkAnimState.CurrentSpeaker = a;
+                TalkAnimState.AnimateUntilTick = now + 45;
+                return false;
+            }
+            if (now < untilTick) return false;
+
+            if (step == 1)
+            {
+                step = 2;
+                untilTick = now + 50;
+                MoteMaker.ThrowText(b.DrawPos, b.Map, replies[Rand.Range(0, replies.Length)], Color.white);
+                TalkAnimState.CurrentSpeaker = b;
+                TalkAnimState.AnimateUntilTick = now + 45;
+                return false;
+            }
+            return true;
+        }
+
+        private static void HoldAndFacePair(Pawn a, Pawn b, int waitTicks)
+        {
+            if (a.CurJobDef != JobDefOf.Wait_MaintainPosture)
+            {
+                Job waitA = JobMaker.MakeJob(JobDefOf.Wait_MaintainPosture);
+                waitA.expiryInterval = waitTicks;
+                a.jobs.TryTakeOrderedJob(waitA, JobTag.Misc, false);
+            }
+            if (b.CurJobDef != JobDefOf.Wait_MaintainPosture)
+            {
+                Job waitB = JobMaker.MakeJob(JobDefOf.Wait_MaintainPosture);
+                waitB.expiryInterval = waitTicks;
+                b.jobs.TryTakeOrderedJob(waitB, JobTag.Misc, false);
+            }
+            a.rotationTracker.FaceTarget(b);
+            b.rotationTracker.FaceTarget(a);
         }
     }
 

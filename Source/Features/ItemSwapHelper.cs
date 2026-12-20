@@ -9,7 +9,7 @@ namespace RimTalkSwapSwipe
 {
     public static class ItemSwapHelper
     {
-        private const float SwapRange = 4.5f;
+        private const float SwapRange = 2.0f;
         private const int SwapTimeoutTicks = 2500; // ~40s at 1x speed
 
         public class PendingItemSwap
@@ -18,6 +18,8 @@ namespace RimTalkSwapSwipe
             public Pawn B;
             public string ItemKeywordA; // Optional item filter from pawn A's inventory
             public string ItemKeywordB; // Optional item filter from pawn B's inventory
+            public int DiscussUntilTick = -1;
+            public int DiscussStep;
             public int ExpireTick;
             public bool HasStartedMoving;
         }

@@ -102,6 +102,7 @@ namespace RimTalkSwapSwipe
             public int ExpireTick;
             public bool HasStartedMoving;
             public int DiscussUntilTick = -1;
+            public int DiscussStep;
         }
 
         public static readonly List<PendingSwap> PendingSwaps = new List<PendingSwap>();
@@ -163,6 +164,7 @@ namespace RimTalkSwapSwipe
         public static Map PendingReorgMap = null;
         public static IntVec3 ReorgGatherSpot = IntVec3.Invalid;
         public static int ReorgMinGatherTick = -1;
+        public static int ReorgDropDelayTick = -1;
         public static int PendingReorgTick = -1;
         public static int NextAnnounceTick = -1;
         public static int ReorgCooldownUntilTick = -1;
@@ -184,16 +186,56 @@ namespace RimTalkSwapSwipe
             CurrentReorgPhase = ReorgPhase.None;
             ReorgGatherSpot = IntVec3.Invalid;
             ReorgMinGatherTick = -1;
+            ReorgDropDelayTick = -1;
             PendingReorgTick = -1;
             NextAnnounceTick = -1;
             PendingDecisions.Clear();
             IsBufferingAI = false;
         }
 
+        /// <summary>
+        /// Finds an open, wall-free gathering cell reachable by all participating colonists.
+        /// </summary>
+        public static IntVec3 FindOpenGatherSpot(Map map, List<Pawn> colonists)
+        {
+            IntVec3 center = new IntVec3(
+                (int)colonists.Average(p => p.Position.x),
+                colonists[0].Position.y,
+                (int)colonists.Average(p => p.Position.z)
+            );
+
+            bool IsOpenCell(IntVec3 c)
+            {
+                if (!c.Walkable(map)) return false;
+                Room room = c.GetRoom(map);
+                if (room == null || room.CellCount <= 25) return false;
+
+                int openNeighbors = 0;
+                for (int dx = -2; dx <= 2; dx += 2)
+                {
+                    for (int dz = -2; dz <= 2; dz += 2)
+                    {
+                        if (dx == 0 && dz == 0) continue;
+                        IntVec3 n = c + new IntVec3(dx, 0, dz);
+                        if (n.InBounds(map) && n.Walkable(map) && n.GetRoom(map) == room)
+                            openNeighbors++;
+                    }
+                }
+                if (openNeighbors < 6) return false;
+
+                return colonists.All(p => p.CanReach(c, PathEndMode.OnCell, Danger.Deadly));
+            }
+
+            IntVec3 spot = CellFinder.StandableCellNear(center, map, 14f, IsOpenCell);
+            if (!spot.IsValid)
+                spot = CellFinder.StandableCellNear(center, map, 14f, c => c.Walkable(map) && (c.GetRoom(map)?.CellCount ?? 0) > 20);
+            return spot.IsValid ? spot : center;
+        }
+
         public static void ReorganizeColonyWeapons(Map map)
         {
             if (map == null) return;
-            if (CurrentReorgPhase != ReorgPhase.None) CancelActiveReorg();
+            if (CurrentReorgPhase != ReorgPhase.None) return;
 
             var colonists = map.mapPawns.FreeColonistsSpawned
                 .Where(p => !p.Dead && !p.Downed && !p.WorkTagIsDisabled(WorkTags.Violent))
@@ -201,16 +243,17 @@ namespace RimTalkSwapSwipe
 
             if (colonists.Count == 0) return;
 
-            IntVec3 center = new IntVec3((int)colonists.Average(p => p.Position.x), colonists[0].Position.y, (int)colonists.Average(p => p.Position.z));
-            ReorgGatherSpot = CellFinder.StandableCellNear(center, map, 10f, c => c.Walkable(map) && (c.GetRoom(map)?.CellCount ?? 0) > 20);
-            if (!ReorgGatherSpot.IsValid) ReorgGatherSpot = center;
+            ReorgGatherSpot = FindOpenGatherSpot(map, colonists);
+            Room gatherRoom = ReorgGatherSpot.GetRoom(map);
 
             float radius = Mathf.Clamp(colonists.Count * 0.45f, 1.4f, 2.2f);
             for (int i = 0; i < colonists.Count; i++)
             {
                 Pawn p = colonists[i];
                 float angle = (i / (float)colonists.Count) * Mathf.PI * 2f;
-                IntVec3 targetCell = CellFinder.StandableCellNear(ReorgGatherSpot + new IntVec3(Mathf.RoundToInt(Mathf.Cos(angle) * radius), 0, Mathf.RoundToInt(Mathf.Sin(angle) * radius)), map, 1f);
+                IntVec3 targetCell = CellFinder.StandableCellNear(
+                    ReorgGatherSpot + new IntVec3(Mathf.RoundToInt(Mathf.Cos(angle) * radius), 0, Mathf.RoundToInt(Mathf.Sin(angle) * radius)),
+                    map, 2f, c => c.Walkable(map) && (gatherRoom == null || c.GetRoom(map) == gatherRoom));
                 if (!targetCell.IsValid) targetCell = ReorgGatherSpot;
 
                 p.jobs.StopAll();
