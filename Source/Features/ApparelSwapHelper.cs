@@ -10,9 +10,9 @@ namespace RimTalkSwapSwipe
 {
     public static class ApparelSwapHelper
     {
-        private const float SwapRange = 4.5f;
-        private const int SwapDiscussTicks = 300; // ~5s brief discussion before walking over
-        private const int SwapTimeoutTicks = 2500;
+        private const float SwapRange = 2.2f; // Closer for apparel
+        private const int SwapDiscussTicks = 300; 
+        private const int SwapTimeoutTicks = 3500;
 
         public class PendingApparelSwap
         {
@@ -21,6 +21,7 @@ namespace RimTalkSwapSwipe
             public Apparel ApparelA;
             public Apparel ApparelB;
             public int StartMoveTick;
+            public int DiscussUntilTick = -1;
             public int ExpireTick;
             public bool HasStartedMoving;
         }
@@ -63,7 +64,7 @@ namespace RimTalkSwapSwipe
 
             // Heavily penalize tainted apparel (worn by corpse) unless we only want raw armor
             if (apparel.WornByCorpse)
-                score -= 60f;
+                score -= 150f; // Increased penalty
 
             // Slight penalty for tattered/low-durability clothing (< 50% HP)
             if (apparel.def.useHitPoints && apparel.MaxHitPoints > 0)
@@ -83,7 +84,7 @@ namespace RimTalkSwapSwipe
             bestB = null;
             if (a?.apparel == null || b?.apparel == null) return false;
 
-            float bestGain = 0f;
+            float bestGain = 2f; // Minimum gain
 
             foreach (Apparel itemA in a.apparel.WornApparel)
             {
@@ -115,8 +116,11 @@ namespace RimTalkSwapSwipe
         private static bool SharesSameSlot(Apparel a, Apparel b)
         {
             if (a.def?.apparel == null || b.def?.apparel == null) return false;
-            bool sameLayer = a.def.apparel.layers.Intersect(b.def.apparel.layers).Any();
-            bool sameGroup = a.def.apparel.bodyPartGroups.Intersect(b.def.apparel.bodyPartGroups).Any();
+            
+            // Check if they share ANY layers AND ANY body part groups
+            bool sameLayer = a.def.apparel.layers.Any(l => b.def.apparel.layers.Contains(l));
+            bool sameGroup = a.def.apparel.bodyPartGroups.Any(g => b.def.apparel.bodyPartGroups.Contains(g));
+            
             return sameLayer && sameGroup;
         }
 
@@ -148,12 +152,6 @@ namespace RimTalkSwapSwipe
 
             if (appA == null || appB == null)
             {
-            Messages.Message($"{a.LabelShort} swapped apparel with {b.LabelShort} ({appA.LabelShort} <-> {appB.LabelShort}).", a, MessageTypeDefOf.NeutralEvent, false);
-
-            // Instant personality-aware reply (zero API delay)
-            string replyLine = GetPersonalityApparelReply(b, appA.LabelShort);
-            WeaponHelper.ShowInstantBubble(b, a, replyLine);
-
                 return;
             }
 
@@ -165,24 +163,12 @@ namespace RimTalkSwapSwipe
                 B = b,
                 ApparelA = appA,
                 ApparelB = appB,
-                StartMoveTick = now + SwapDiscussTicks,
-                ExpireTick = now + SwapTimeoutTicks + SwapDiscussTicks,
+                StartMoveTick = now + 60,
+                ExpireTick = now + SwapTimeoutTicks,
                 HasStartedMoving = false
             });
 
-            // Briefly pause both pawns so they stop working while discussing/swapping
-            foreach (Pawn p in new[] { a, b })
-            {
-                Job waitJob = JobMaker.MakeJob(JobDefOf.Wait_MaintainPosture);
-                waitJob.expiryInterval = SwapDiscussTicks + 60;
-                p.jobs.TryTakeOrderedJob(waitJob, JobTag.Misc, false);
-            }
-
-            // Trigger brief in-character bubble before walking over to swap
-            string line = $"Hey {b.LabelShort}, your {appB.LabelShort} suits my role better. Want to trade for my {appA.LabelShort}?";
-            WeaponHelper.ShowInstantBubble(a, b, line);
-
-            string msg = $"{a.LabelShort} wants to swap {appA.LabelShort} with {b.LabelShort}'s {appB.LabelShort} (discussing first...).";
+            string msg = $"{a.LabelShort} wants to swap {appA.LabelShort} with {b.LabelShort}'s {appB.LabelShort}.";
             Messages.Message(msg, a, MessageTypeDefOf.NeutralEvent, false);
             Log.Message($"[RimTalk Swap & Swipe] {msg}");
         }
@@ -206,7 +192,7 @@ namespace RimTalkSwapSwipe
             Log.Message($"[RimTalk Swap & Swipe] {msg}");
         }
 		
-        private static string GetPersonalityApparelReply(Pawn p, string newItem)
+        public static string GetPersonalityApparelReply(Pawn p, string newItem)
         {
             if (p.story?.traits?.HasTrait(TraitDefOf.Kind) == true)
                 return Rand.Bool ? $"Thanks! This {newItem} feels really comfy." : $"Appreciate the trade—hope mine fits you well too!";
@@ -224,63 +210,29 @@ namespace RimTalkSwapSwipe
             return neutral[Rand.Range(0, neutral.Length)];
         }
 
-        // Autonomous upgrade: finds a clean, strictly better apparel item on the map/storage to replace tainted or weak gear
-        public static void EquipBetterApparelFromMap(Pawn pawn)
-        {
-            if (pawn == null || pawn.Dead || pawn.Downed || !pawn.Spawned || pawn.apparel == null)
-                return;
-
-            var groundApparel = pawn.Map.listerThings.ThingsInGroup(ThingRequestGroup.Apparel)
-                .OfType<Apparel>()
-                .Where(a => !a.IsForbidden(pawn)
-                    && !a.WornByCorpse
-                    && pawn.CanReserve(a)
-                    && pawn.CanReach(a, PathEndMode.OnCell, Danger.Deadly))
-                .ToList();
-
-            if (groundApparel.Count == 0) return;
-
-            Apparel bestPick = null;
-            float bestGain = 10f; // Minimum score gain threshold to prevent pointless wardrobe churning
-
-            foreach (Apparel candidate in groundApparel)
-            {
-                float candidateScore = ScoreApparel(pawn, candidate);
-
-                // Find currently worn apparel occupying the same slot/layer (if any)
-                Apparel current = pawn.apparel.WornApparel.FirstOrDefault(w => SharesSameSlot(w, candidate));
-                if (current != null && pawn.apparel.IsLocked(current)) continue;
-
-                float currentScore = current != null ? ScoreApparel(pawn, current) : 0f;
-                float gain = candidateScore - currentScore;
-
-                if (gain > bestGain)
-                {
-                    bestGain = gain;
-                    bestPick = candidate;
-                }
-            }
-
-            if (bestPick == null) return;
-
-            Job wearJob = JobMaker.MakeJob(JobDefOf.Wear, bestPick);
-            if (pawn.jobs.TryTakeOrderedJob(wearJob, JobTag.Misc, false))
-            {
-                string msg = $"{pawn.LabelShort} is going to wear {bestPick.LabelShort} (better/cleaner gear).";
-                Messages.Message(msg, pawn, MessageTypeDefOf.NeutralEvent, false);
-                Log.Message($"[RimTalk Swap & Swipe] {msg}");
-            }
-        }
-
         // State for apparel gathering & discussion
+        public enum ApparelReorgPhase { None, Gathering, Discussing }
+        public static ApparelReorgPhase CurrentApparelReorgPhase = ApparelReorgPhase.None;
         public static Map PendingApparelReorgMap = null;
         public static IntVec3 ApparelGatherSpot = IntVec3.Invalid;
-        public static int ApparelReorgExecuteTick = -1;
+        public static int ApparelReorgMinGatherTick = -1;
+        public static int ApparelReorgNextTick = -1;
+        public static int ApparelReorgCooldownUntilTick = -1;
+
+        public static void CancelApparelReorg()
+        {
+            CurrentApparelReorgPhase = ApparelReorgPhase.None;
+            PendingApparelReorgMap = null;
+            ApparelGatherSpot = IntVec3.Invalid;
+            ApparelReorgMinGatherTick = -1;
+            ApparelReorgNextTick = -1;
+        }
 
         // Command-only colony-wide apparel reorganization: gathers colonists in a circle first
         public static void ReorganizeColonyApparel(Map map)
         {
             if (map == null) return;
+            if (CurrentApparelReorgPhase != ApparelReorgPhase.None) CancelApparelReorg();
 
             var colonists = map.mapPawns.FreeColonistsSpawned
                 .Where(p => !p.Dead && !p.Downed && p.apparel != null)
@@ -293,28 +245,40 @@ namespace RimTalkSwapSwipe
             }
 
             // Pick a central open cell to gather
-            IntVec3 center = colonists[0].Position;
-            ApparelGatherSpot = CellFinder.StandableCellNear(center, map, 4f);
+            IntVec3 center = new IntVec3(
+                (int)colonists.Average(p => p.Position.x),
+                colonists[0].Position.y,
+                (int)colonists.Average(p => p.Position.z)
+            );
+            ApparelGatherSpot = CellFinder.StandableCellNear(center, map, 10f, c => c.Walkable(map) && (c.GetRoom(map)?.CellCount ?? 0) > 20);
             if (!ApparelGatherSpot.IsValid) ApparelGatherSpot = center;
 
-            // Send everyone to stand in a small circle around the spot
+            float radius = Mathf.Clamp(colonists.Count * 0.45f, 1.4f, 2.2f);
             for (int i = 0; i < colonists.Count; i++)
             {
                 Pawn p = colonists[i];
-                if (p.CurJobDef == JobDefOf.LayDown) p.jobs.EndCurrentJob(JobCondition.InterruptForced);
-
                 float angle = (i / (float)colonists.Count) * Mathf.PI * 2f;
-                IntVec3 offset = new IntVec3(Mathf.RoundToInt(Mathf.Cos(angle) * 2f), 0, Mathf.RoundToInt(Mathf.Sin(angle) * 2f));
-                IntVec3 targetCell = CellFinder.StandableCellNear(ApparelGatherSpot + offset, map, 2f);
+                IntVec3 offset = new IntVec3(Mathf.RoundToInt(Mathf.Cos(angle) * radius), 0, Mathf.RoundToInt(Mathf.Sin(angle) * radius));
+                IntVec3 targetCell = CellFinder.StandableCellNear(ApparelGatherSpot + offset, map, 1f);
                 if (!targetCell.IsValid) targetCell = ApparelGatherSpot;
 
+                p.jobs.StopAll();
                 Job gotoJob = JobMaker.MakeJob(JobDefOf.Goto, targetCell);
                 gotoJob.locomotionUrgency = LocomotionUrgency.Jog;
+                gotoJob.playerForced = true;
                 p.jobs.TryTakeOrderedJob(gotoJob, JobTag.Misc, false);
+
+                Job waitJob = JobMaker.MakeJob(JobDefOf.Wait_MaintainPosture);
+                waitJob.expiryInterval = 2000;
+                waitJob.playerForced = true;
+                p.jobs.jobQueue.EnqueueLast(waitJob, JobTag.Misc);
             }
 
             PendingApparelReorgMap = map;
-            ApparelReorgExecuteTick = Find.TickManager.TicksGame + 240; // ~4s to walk & gather
+            CurrentApparelReorgPhase = ApparelReorgPhase.Gathering;
+            int now = Find.TickManager.TicksGame;
+            ApparelReorgMinGatherTick = now + 120;
+            ApparelReorgNextTick = now + 1800;
 
             Messages.Message("Colonists are gathering to compare and reorganize apparel...", MessageTypeDefOf.NeutralEvent, false);
             Log.Message("[RimTalk Swap & Swipe] Started apparel reorganization gathering.");
@@ -329,31 +293,37 @@ namespace RimTalkSwapSwipe
                 .Where(p => !p.Dead && !p.Downed && p.apparel != null)
                 .ToList();
 
-            int swapCount = 0;
-            for (int i = 0; i < colonists.Count; i++)
+            int totalSwaps = 0;
+            // Iterate multiple times to find best overall distribution
+            bool changed = true;
+            int passes = 0;
+            while (changed && passes < 3)
             {
-                for (int j = i + 1; j < colonists.Count; j++)
+                changed = false;
+                passes++;
+                for (int i = 0; i < colonists.Count; i++)
                 {
-                    Pawn a = colonists[i];
-                    Pawn b = colonists[j];
-                    a.rotationTracker.FaceCell(ApparelGatherSpot);
-                    b.rotationTracker.FaceCell(ApparelGatherSpot);
-
-                    if (FindBestSwapPair(a, b, out Apparel appA, out Apparel appB))
+                    for (int j = i + 1; j < colonists.Count; j++)
                     {
-                        string line = $"Hey {b.LabelShort}, let's trade my {appA.LabelShort} for your {appB.LabelShort}—better fit for our roles.";
-                        WeaponHelper.ShowInstantBubble(a, b, line);
-                        CompleteApparelSwap(a, b, appA, appB);
-                        swapCount++;
+                        Pawn a = colonists[i];
+                        Pawn b = colonists[j];
+                        if (FindBestSwapPair(a, b, out Apparel appA, out Apparel appB))
+                        {
+                            CompleteApparelSwap(a, b, appA, appB);
+                            changed = true;
+                            totalSwaps++;
+                        }
                     }
                 }
             }
 
-            string summary = swapCount > 0
-                ? $"Colonists reorganized apparel ({swapCount} swap(s) completed without undressing)."
+            string summary = totalSwaps > 0
+                ? $"Colonists reorganized apparel ({totalSwaps} swap(s) completed directly)."
                 : "Colonists checked their outfits—current apparel already fits best.";
             Messages.Message(summary, MessageTypeDefOf.NeutralEvent, false);
             Log.Message($"[RimTalk Swap & Swipe] {summary}");
+            
+            ApparelReorgCooldownUntilTick = Find.TickManager.TicksGame + 1200;
         }
     }
 }

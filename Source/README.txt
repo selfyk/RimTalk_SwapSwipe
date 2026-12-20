@@ -14,7 +14,6 @@ Quick file overview for easier navigation and debugging:
   • SwapJobReportPatch      -> Custom bio/job status text while swapping or gathering
   • DropWeaponUnforbidPatch -> Prevents dropped colonist weapons from being marked forbidden (red X)
   • TalkBounceDrawPatch     -> Subtle talking-head bounce animation during discussions
-  • AutoLoadSavePatch       -> Auto-loads test save on main menu startup
 
 - Patches/SettingsUIPatch.cs
   Custom checkbox UI injected into the RimTalk-ExpandActions settings window.
