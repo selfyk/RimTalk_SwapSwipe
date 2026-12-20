@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Reflection;
 using System.Collections.Generic;
 using HarmonyLib;
@@ -70,12 +71,13 @@ namespace RimTalkSwapSwipe
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
                 LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
-                Pawn target = listener ?? speaker.Map?.mapPawns.FreeColonistsSpawned
-                    .Where(p => p != speaker && !p.Dead && !p.Downed && !p.WorkTagIsDisabled(WorkTags.Violent))
-                    .OrderBy(p => p.Position.DistanceTo(speaker.Position))
-                    .FirstOrDefault();
-                if (target != null && CanTriggerPairSwap(speaker, target) && WeaponHelper.SwapWeapons(speaker, target)) MarkPairTriggered(speaker, target);
-                return false;
+                // Only a pawn the player actually named counts. Never fall back to the nearest colonist.
+                Pawn target = listener ?? GetRecentNamedTarget(speaker);
+                if (target == null)
+                {
+                    Messages.Message($"{speaker.LabelShort} has no named partner for this swap.", speaker, MessageTypeDefOf.RejectInput, false);
+                    return false;
+                }
             }
 
             if (string.Equals(intentName, "equip_weapon", StringComparison.OrdinalIgnoreCase) && speaker != null)
@@ -96,7 +98,7 @@ namespace RimTalkSwapSwipe
             {
                 if (!EquipWeaponSettings.enableEquipWeapon) return false;
                 LastSpeaker = speaker; LastTick = Find.TickManager.TicksGame;
-                Pawn target = listener ?? speaker.Map?.mapPawns.FreeColonistsSpawned
+                Pawn target = listener ?? GetRecentNamedTarget(speaker) ?? speaker.Map?.mapPawns.FreeColonistsSpawned
                     .Where(p => p != speaker && !p.Dead && !p.Downed)
                     .OrderBy(p => p.Position.DistanceTo(speaker.Position))
                     .FirstOrDefault();
@@ -121,6 +123,59 @@ namespace RimTalkSwapSwipe
 
         private static readonly Dictionary<(int, int), int> _lastSwapTriggerTick = new Dictionary<(int, int), int>();
 
+        // Pawn named by the most recent player swap command, and the tick it was named at.
+        // Used when an AI <action> tag arrives without a listener, so the name the player gave is honored.
+        internal static Pawn RecentNamedTarget;
+        internal static int RecentNamedTick = -1;
+
+        // Called by PlayerCommandPatch when a swap command resolves to a target pawn
+        internal static void RecordNamedTarget(Pawn target, string commandText)
+        {
+            if (target == null || string.IsNullOrEmpty(commandText)) return;
+			RecentNamedTarget = target;
+            RecentNamedTick = Find.TickManager.TicksGame;
+        }
+
+        // Returns the named target if it was set within the last 20 seconds and is a valid partner for this speaker
+        internal static Pawn GetRecentNamedTarget(Pawn speaker)
+        {
+            if (RecentNamedTarget == null || speaker == null || RecentNamedTarget == speaker) return null;
+            if (Find.TickManager.TicksGame - RecentNamedTick > 1200) return null;
+            if (RecentNamedTarget.Dead || RecentNamedTarget.Downed || !RecentNamedTarget.Spawned) return null;
+            return RecentNamedTarget;
+        }
+		
+		        // True only when a player swap command was issued recently AND the AI reply is a plain
+        // commitment (not a question, not a refusal). Stops FallbackReplyPatch from swapping on chatter.
+        internal static bool IsFallbackSwapAllowed(string replyLower)
+        {
+            if (RecentNamedTarget == null || Find.TickManager.TicksGame - RecentNamedTick > 1200) return false;
+            if (replyLower.Contains("?")) return false;
+
+            string[] refusals = { "not sure", "don't", "do not", "not a good", "can't", "cannot", "won't", "rather not", "not going" };
+            return !refusals.Any(r => replyLower.Contains(r));
+        }
+
+        // Picks one apparel slot from a player command, or null to swap the whole outfit.
+        // Supports English and Indonesian words. Returned key is matched against apparel labels.
+        internal static string ExtractApparelSlotKeyword(string commandLower)
+        {
+            var slots = new (string key, string[] words)[]
+            {
+                ("shirt",  new[] { "shirt", "baju", "kemeja", "kaos" }),
+                ("pants",  new[] { "pants", "celana" }),
+                ("jacket", new[] { "jacket", "jaket", "parka", "duster", "coat" }),
+                ("helmet", new[] { "helmet", "helm", "topi" }),
+                ("vest",   new[] { "vest", "rompi" }),
+            };
+
+            foreach (var slot in slots)
+                foreach (var word in slot.words)
+                    if (Regex.IsMatch(commandLower, $@"\b{word}\b")) return slot.key;
+
+            return null;
+        }
+		
         // Returns true while this pawn pair is inside its swap cooldown. Does not start a cooldown.
         internal static bool IsPairOnCooldown(Pawn a, Pawn b)
         {
@@ -181,7 +236,11 @@ namespace RimTalkSwapSwipe
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Log instead of silently swallowing, so order cleanup failures show up in Player.log
+                Log.Warning($"[RimTalk Swap & Swipe] ClearActivePlayerOrders failed for {pawn.LabelShort}: {ex.GetType().Name}: {ex.Message}");
+            }
         }
     }
 
@@ -279,7 +338,7 @@ namespace RimTalkSwapSwipe
             if (hasOtherAction) return;
 
             // 1d. 1v1 Apparel Swap (only filter to a single slot if explicitly requested)
-            if (mentionsApparel && wantsSwapVerb && namedTarget != null)
+            if (mentionsApparel && wantsSwapVerb && namedTarget != null && ExecutePatch.IsFallbackSwapAllowed(text))
             {
                 if (!ExecutePatch.CanTriggerPairSwap(pawn, namedTarget)) return;
                 string[] specificSlots = { "pants", "shirt", "t-shirt", "jacket", "parka", "helmet", "hat", "vest", "duster", "coat", "armor" };
@@ -290,7 +349,7 @@ namespace RimTalkSwapSwipe
             }
 
             // 1e. 1v1 Item Swap
-            if (mentionsItem && wantsSwapVerb && namedTarget != null)
+            if (mentionsItem && wantsSwapVerb && namedTarget != null && ExecutePatch.IsFallbackSwapAllowed(text))
             {
                 if (!ExecutePatch.CanTriggerPairSwap(pawn, namedTarget)) return;
                 if (ItemSwapHelper.RequestSwapItems(pawn, namedTarget)) ExecutePatch.MarkPairTriggered(pawn, namedTarget);
@@ -299,7 +358,7 @@ namespace RimTalkSwapSwipe
 
             // 2. 1v1 Weapon Swap
             bool wantsWeaponTrade = (mentionsWeapon && (wantsSwapVerb || text.Contains("take") || text.Contains("grab") || text.Contains("use")));
-            if (wantsWeaponTrade)
+            if (wantsWeaponTrade && ExecutePatch.IsFallbackSwapAllowed(text))
             {
                 Pawn weaponTarget = namedTarget ?? (wantsSwapVerb
                     ? pawn.Map?.mapPawns.FreeColonistsSpawned
@@ -333,12 +392,22 @@ namespace RimTalkSwapSwipe
             var type = AccessTools.TypeByName("RimTalk.Service.CustomDialogueService");
             if (type == null) return null;
 
-            return AccessTools.Method(type, "ExecuteDialogue", new Type[] { typeof(Pawn), typeof(Pawn), typeof(string), typeof(bool) })
+            // Real signature in this RimTalk build has 5 parameters (see stack trace in Player log)
+            return AccessTools.Method(type, "ExecuteDialogue", new Type[] { typeof(Pawn), typeof(Pawn), typeof(string), typeof(bool), typeof(string) })
+                ?? AccessTools.Method(type, "ExecuteDialogue", new Type[] { typeof(Pawn), typeof(Pawn), typeof(string), typeof(bool) })
                 ?? AccessTools.Method(type, "ExecuteDialogue", new Type[] { typeof(Pawn), typeof(string) })
                 ?? AccessTools.GetDeclaredMethods(type)?.FirstOrDefault(m => m.Name == "ExecuteDialogue");
         }
 
-        static bool Prepare() => TargetMethod() != null;
+        static bool Prepare()
+        {
+            // Log which overload we attach to, so we can confirm it in Player.log
+            var target = TargetMethod();
+            Log.Message(target == null
+                ? "[RimTalk Swap & Swipe] PlayerCommandPatch: ExecuteDialogue NOT found"
+                : $"[RimTalk Swap & Swipe] PlayerCommandPatch: attached to {target}");
+            return target != null;
+        }
 
         static void Postfix(Pawn initiator, Pawn recipient, string message)
         {
@@ -347,6 +416,11 @@ namespace RimTalkSwapSwipe
             if (map == null) return;
 
             string text = message.ToLowerInvariant();
+
+            // Questions are not commands, unless they contain an explicit action token like reorganize_apparel
+            if (text.Contains("?") && !text.Contains("_")) return;
+
+            // Reorganize commands
             if (text.Contains("reorganize_weapons") || text.Contains("reorg weapon") || (text.Contains("reorganize") && text.Contains("weapon")))
             {
                 if (WeaponHelper.CurrentReorgPhase == WeaponHelper.ReorgPhase.None
@@ -354,50 +428,58 @@ namespace RimTalkSwapSwipe
                 {
                     WeaponHelper.ReorganizeColonyWeapons(map);
                 }
+                return;
             }
-            else if (text.Contains("reorganize_apparel") || text.Contains("reorg apparel") || text.Contains("reorg clothes") || text.Contains("reorg outfit") || (text.Contains("reorganize") && (text.Contains("apparel") || text.Contains("outfit") || text.Contains("clothes"))))
+
+            if (text.Contains("reorganize_apparel") || text.Contains("reorg apparel") || text.Contains("reorg clothes") || text.Contains("reorg outfit")
+                || (text.Contains("reorganize") && SwapIntent.ContainsWord(text, SwapIntent.ApparelWords)))
             {
                 if (ApparelSwapHelper.CurrentApparelReorgPhase == ApparelSwapHelper.ApparelReorgPhase.None
                     && Find.TickManager.TicksGame >= ApparelSwapHelper.ApparelReorgCooldownUntilTick)
                 {
                     ApparelSwapHelper.ReorganizeColonyApparel(map);
                 }
+                return;
             }
-            else if (initiator != null)
-            {
-                Pawn target = (recipient != null && recipient != initiator && !recipient.Dead && !recipient.Downed)
-                    ? recipient
-                    : map.mapPawns.FreeColonistsSpawned.FirstOrDefault(
-                        p => p != initiator && !p.Dead && !p.Downed && text.Contains(p.LabelShort.ToLowerInvariant()))
-                        ?? map.mapPawns.FreeColonistsSpawned
-                            .Where(p => p != initiator && !p.Dead && !p.Downed)
-                            .OrderBy(p => p.Position.DistanceTo(initiator.Position))
-                            .FirstOrDefault();
 
-                if (target != null)
-                {
-                    if ((text.Contains("swap_item") || text.Contains("swap item") || text.Contains("give item"))
-                        && ExecutePatch.CanTriggerPairSwap(initiator, target))
-                    
-{
-                        if (ItemSwapHelper.RequestSwapItems(initiator, target)) ExecutePatch.MarkPairTriggered(initiator, target);
-                    }
-                    else if ((text.Contains("swap_apparel") || text.Contains("swap apparel") || text.Contains("swap clothes") || text.Contains("swap outfit"))
-                        && ExecutePatch.CanTriggerPairSwap(initiator, target))
-                    {
-                        ApparelSwapHelper.RequestSwapApparel(initiator, target, force: true);
-                    }
-                    else if ((text.Contains("swap_weapon") || text.Contains("swap weapon"))
-                        && !target.WorkTagIsDisabled(WorkTags.Violent)
-                        && ExecutePatch.CanTriggerPairSwap(initiator, target))
-                    {
-                        if (WeaponHelper.SwapWeapons(initiator, target)) ExecutePatch.MarkPairTriggered(initiator, target);
-                    }
-                }
+            // Swap commands
+            SwapIntent.Kind kind = SwapIntent.ClassifyCommand(text);
+            if (kind == SwapIntent.Kind.None) return;
+
+            // The actor is the colonist the player is talking to. Initiator is the player's own avatar, so it is only a fallback.
+            Pawn actor = (recipient != null && recipient != initiator && recipient.IsColonist) ? recipient : initiator;
+            if (actor == null) return;
+
+            // The partner must be named in the message. Never fall back to the nearest colonist.
+            Pawn target = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(
+                p => p != actor && !p.Dead && !p.Downed && text.Contains(p.LabelShort.ToLowerInvariant()));
+            if (target == null) return;
+
+            ExecutePatch.RecordNamedTarget(target, text);
+
+            switch (kind)
+            {
+                case SwapIntent.Kind.Item:
+                    if (ExecutePatch.CanTriggerPairSwap(actor, target) && ItemSwapHelper.RequestSwapItems(actor, target))
+                        ExecutePatch.MarkPairTriggered(actor, target);
+                    break;
+
+                case SwapIntent.Kind.Apparel:
+                    if (ExecutePatch.CanTriggerPairSwap(actor, target)
+                        && ApparelSwapHelper.RequestSwapApparel(actor, target, force: true, keyword: ExecutePatch.ExtractApparelSlotKeyword(text)))
+                        ExecutePatch.MarkPairTriggered(actor, target);
+                    break;
+
+                case SwapIntent.Kind.Weapon:
+                    if (!target.WorkTagIsDisabled(WorkTags.Violent)
+                        && ExecutePatch.CanTriggerPairSwap(actor, target)
+                        && WeaponHelper.SwapWeapons(actor, target))
+                        ExecutePatch.MarkPairTriggered(actor, target);
+                    break;
             }
         }
     }
-
+	
     [HarmonyPatch]
     public static class BuildProtocolTextPatch
     {
